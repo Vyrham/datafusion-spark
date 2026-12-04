@@ -65,6 +65,7 @@ query T
 SELECT rpad(CAST('hi' AS string), CAST('5' AS string), CAST('??' AS string));
 ----
 hi???
+
 # Other atomic values cast to STRING
 query T
 SELECT rpad(CAST(2 AS int), CAST(5 AS int), CAST('?' AS string));
@@ -191,6 +192,7 @@ query T
 SELECT hex(rpad(unhex('aabb'), CAST(5 AS int), CAST(NULL AS bytea)));
 ----
 NULL
+
 # The result type follows `str`: its string or binary layout
 query TT
 SELECT rpad('hi', CAST(5 AS int), '??'), arrow_typeof(rpad('hi', CAST(5 AS int), '??'));
