@@ -147,7 +147,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [to_binary](scalar/binary_string.md#to_binary)
 - [to_json](scalar/json.md#to_json)
 - [to_utc_timestamp](scalar/time_and_date.md#to_utc_timestamp)
-- [trunc](scalar/math.md#trunc)
+- [trunc](scalar/time_and_date.md#trunc)
 - [try_sum](aggregate/general.md#try_sum)
 - [try_to_binary](scalar/binary_string.md#try_to_binary)
 - [try_url_decode](scalar/url.md#try_url_decode)
