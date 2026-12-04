@@ -12,8 +12,7 @@ Instead, edit the #[user_doc] attributes on the functions and run the script.
 
 # datafusion-spark Function Reference
 
-Functions in this crate emulate Apache Spark's behavior. Each entry describes how the
-function differs from the DataFusion built-in of the same name, if there is one.
+Functions in this crate emulate Apache Spark's behavior. Each entry describes how the function differs from the DataFusion built-in of the same name, if there is one.
 
 ## Scalar Functions
 
@@ -24,7 +23,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [Time and Date Functions](scalar/time_and_date.md) (29)
 - [Array Functions](scalar/array.md) (10)
 - [Hashing Functions](scalar/hashing.md) (4)
-- [Other Functions](scalar/other.md) (6)
+- [Other Functions](scalar/other.md) (8)
 - [JSON Functions](scalar/json.md) (3)
 - [URL Functions](scalar/url.md) (3)
 - [Variant Functions](scalar/variant.md) (1)
@@ -45,6 +44,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [array_remove](scalar/array.md#array_remove)
 - [array_repeat](scalar/array.md#array_repeat)
 - [ascii](scalar/string.md#ascii)
+- [assert_true](scalar/other.md#assert_true)
 - [atan2](scalar/math.md#atan2)
 - [avg](aggregate/general.md#avg)
 - [base64](scalar/binary_string.md#base64)
@@ -88,10 +88,10 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [floor](scalar/math.md#floor)
 - [format_string](scalar/string.md#format_string)
 - [from_utc_timestamp](scalar/time_and_date.md#from_utc_timestamp)
-- [getbit](scalar/math.md#getbit)
-- [greatest](scalar/math.md#greatest)
+- [getbit](scalar/binary_string.md#getbit)
+- [greatest](scalar/conditional.md#greatest)
 - [hash](scalar/hashing.md#hash)
-- [hex](scalar/math.md#hex)
+- [hex](scalar/binary_string.md#hex)
 - [hour](scalar/time_and_date.md#hour)
 - [hypot](scalar/math.md#hypot)
 - [if](scalar/conditional.md#if)
@@ -101,7 +101,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [json_array_length](scalar/json.md#json_array_length)
 - [json_tuple](scalar/json.md#json_tuple)
 - [last_day](scalar/time_and_date.md#last_day)
-- [least](scalar/math.md#least)
+- [least](scalar/conditional.md#least)
 - [len](scalar/string.md#len)
 - [length](scalar/string.md#length)
 - [like](scalar/string.md#like)
@@ -114,7 +114,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [make_valid_utf8](scalar/string.md#make_valid_utf8)
 - [minute](scalar/time_and_date.md#minute)
 - [monthname](scalar/time_and_date.md#monthname)
-- [nanvl](scalar/conditional.md#nanvl)
+- [nanvl](scalar/math.md#nanvl)
 - [negative](scalar/math.md#negative)
 - [next_day](scalar/time_and_date.md#next_day)
 - [positive](scalar/math.md#positive)
@@ -122,6 +122,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [power](scalar/math.md#power)
 - [printf](scalar/string.md#printf)
 - [quote](scalar/string.md#quote)
+- [raise_error](scalar/other.md#raise_error)
 - [rint](scalar/math.md#rint)
 - [round](scalar/math.md#round)
 - [sec](scalar/math.md#sec)
@@ -146,12 +147,12 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [to_binary](scalar/binary_string.md#to_binary)
 - [to_json](scalar/json.md#to_json)
 - [to_utc_timestamp](scalar/time_and_date.md#to_utc_timestamp)
-- [trunc](scalar/time_and_date.md#trunc)
+- [trunc](scalar/math.md#trunc)
 - [try_sum](aggregate/general.md#try_sum)
 - [try_to_binary](scalar/binary_string.md#try_to_binary)
 - [try_url_decode](scalar/url.md#try_url_decode)
 - [unbase64](scalar/binary_string.md#unbase64)
-- [unhex](scalar/math.md#unhex)
+- [unhex](scalar/binary_string.md#unhex)
 - [unix_date](scalar/time_and_date.md#unix_date)
 - [unix_micros](scalar/time_and_date.md#unix_micros)
 - [unix_millis](scalar/time_and_date.md#unix_millis)
