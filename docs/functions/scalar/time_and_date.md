@@ -35,7 +35,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [make_time](#make_time)
 - [minute](#minute)
 - [monthname](#monthname)
--  - [months_between](#months_between)
+-  [months_between](#months_between)
 - [next_day](#next_day)
 - [second](#second)
 - [time_trunc](#time_trunc)
