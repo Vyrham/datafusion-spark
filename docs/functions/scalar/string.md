@@ -37,6 +37,8 @@ Part of the [datafusion-spark function reference](../README.md).
 - [space](#space)
 - [substr](#substr)
 - [substring](#substring)
+- [ucase](#ucase)
+- [upper](#upper)
 
 ## `ascii`
 
@@ -520,3 +522,44 @@ substr(str, pos[, length])
 ### Aliases
 
 - substr
+
+## `ucase`
+
+_Alias of [upper](#upper)._
+
+## `upper`
+
+Returns `str` with every character converted to uppercase, using the full Unicode case mapping on code points, so the output can be longer than the input (`ß` becomes `SS`). ASCII-only input takes a per-byte fast path. NULL returns NULL, and an empty string returns an empty string. Unlike DataFusion's `upper`, other atomic values (numbers, binary, dates) are cast to a string first, so `upper(123)` is `123`, and `ucase` is an alias. The mapping follows the locale-insensitive root rules, not Turkish rules, so `i` becomes `I` and `İ` stays `İ`.
+
+```sql
+upper(str)
+```
+
+### Arguments
+
+- **str**: String expression. Other atomic values are cast to a string first. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT upper('SparkSql');
+SPARKSQL
+> SELECT ucase('SparkSql');
+SPARKSQL
+> SELECT upper('ß');
+SS
+> SELECT upper('ςαλατα');
+ΣΑΛΑΤΑ
+> SELECT upper(NULL);
+NULL
+```
+
+### Alternative Syntax
+
+```sql
+ucase(str)
+```
+
+### Aliases
+
+- ucase
