@@ -23,7 +23,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [bround](#bround)
 - [ceil](#ceil)
 - [ceiling](#ceiling)
-- - [conv](#conv)
+- [conv](#conv)
 - [csc](#csc)
 - [expm1](#expm1)
 - [factorial](#factorial)
