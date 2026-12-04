@@ -16,7 +16,7 @@ Part of the [datafusion-spark function reference](../README.md).
 
 - [array](#array)
 - [array_insert](#array_insert)
-- - [array_join](#array_join)
+- [array_join](#array_join)
 - [array_max](#array_max)
 - [array_min](#array_min)
 - [array_position](#array_position)
@@ -90,7 +90,7 @@ array_join(array, delimiter[, nullReplacement])
 
 - **array**: Array to join. Any element type that can be cast to STRING is accepted; a nested array is a planning error. NULL returns NULL.
 - **delimiter**: String written between elements. Must already be a STRING. other types are a planning error. NULL returns NULL.
-  - **nullReplacement**: String written for each NULL element instead of skipping it. Must already be a STRING. NULL returns NULL, even when the array has no NULL elements.
+- **nullReplacement**: String written for each NULL element instead of skipping it. Must already be a STRING. NULL returns NULL, even when the array has no NULL elements.
  
   ### Example
    
