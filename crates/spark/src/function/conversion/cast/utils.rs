@@ -4,6 +4,7 @@
 
 use std::fmt::LowerExp;
 use std::sync::Arc;
+
 use arrow::array::{ArrayRef, AsArray, GenericStringArray};
 
 /// Removes trailing zeros from the fraction of a second in timestamps that
