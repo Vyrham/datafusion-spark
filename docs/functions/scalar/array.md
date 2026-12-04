@@ -94,7 +94,7 @@ array_join(array, delimiter[, nullReplacement])
  
   ### Example
    
-    ```sql
+```sql
 > SELECT array_join(array('hello', 'world'), ' ');
 hello world
 > SELECT array_join(array('hello', NULL, 'world'), ' ');
