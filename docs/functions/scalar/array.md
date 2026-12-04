@@ -111,7 +111,7 @@ true, false
 NULL
 ```
 
-      ## `array_max`
+## `array_max`
 
 Returns the maximum element of the array, using Spark's ordering. NULL elements are skipped, and an empty array or an array of only NULL elements returns NULL. For floating point values, also inside nested arrays and structs, NaN is greater than every other value, including infinity, and -0.0 is equal to 0.0. On a tie the first of the tied elements is returned as it is, so the sign of a zero and the bits of a NaN are kept. Strings and binary values compare bytewise. Arrays compare element by element and then by length, and structs compare field by field; NULLs nested inside them sort before other values. Map and INTERVAL elements, at any depth, are an error, as in Spark. DataFusion's built-in of the same name differs: it orders -0.0 before 0.0 rather than returning the first of them, sorts NULLs nested inside arrays and structs after other values, rejects a NULL argument at planning instead of returning NULL, and fails at execution on map elements.
 
