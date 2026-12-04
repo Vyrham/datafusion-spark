@@ -14,12 +14,40 @@ Instead, edit the #[user_doc] attributes on the functions and run the script.
 
 Part of the [datafusion-spark function reference](../README.md).
 
+- [assert_true](#assert_true)
 - [bitmap_bit_position](#bitmap_bit_position)
 - [bitmap_bucket_number](#bitmap_bucket_number)
 - [bitmap_count](#bitmap_count)
 - [equal_null](#equal_null)
+- [raise_error](#raise_error)
 - [spark_cast](#spark_cast)
 - [stack](#stack)
+
+## `assert_true`
+
+Returns NULL when `expr` is true and raises an error otherwise, including when `expr` is NULL. It is a `RuntimeReplaceable` that Spark rewrites to `If(expr, NULL, raise_error(message))`, and this implementation does the same rewrite in `simplify`, so the two-argument form and the default message both go through `raise_error`. When `message` is omitted the default is `'<expr>' is not true!`, where `<expr>` is the condition as Spark 4.1+ renders it with `toPrettySQL`: binary conditions are parenthesised (`'(0 < 1)' is not true!`) and literals are not (`'false' is not true!`, `'NULL' is not true!`). A cast condition renders as DataFusion writes it (`'CAST(0 AS Boolean)' is not true!`), where Spark 4.1+ writes `'0'`; the two-argument form with the message supplied by the caller is the primary API for an exact message. The error is `[USER_RAISED_EXCEPTION] <message> SQLSTATE: P0001` (Spark 4.0+ form). The result type is VOID (`Null`). It is volatile and never foldable, so it does not fail at plan time and does not fire for rows an enclosing conditional does not evaluate. DataFusion has no built-in `assert_true`.
+
+```sql
+assert_true(expr[, message])
+```
+
+### Arguments
+
+- **expr**: BOOLEAN expression. True returns NULL; false or NULL raises an error.
+- **message**: Optional error message, implicitly cast to STRING. NULL raises with message `null`. Defaults to `'<expr>' is not true!`.
+
+### Example
+
+```sql
+> SELECT assert_true(0 < 1);
+NULL
+> SELECT assert_true(false);
+-- error: [USER_RAISED_EXCEPTION] 'false' is not true! SQLSTATE: P0001
+> SELECT assert_true(false, 'custom error message');
+-- error: [USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001
+> SELECT assert_true(null);
+-- error: [USER_RAISED_EXCEPTION] 'NULL' is not true! SQLSTATE: P0001
+```
 
 ## `bitmap_bit_position`
 
@@ -46,7 +74,7 @@ bitmap_bit_position(expr)
 
 ## `bitmap_bucket_number`
 
-Returns the number of the bitmap bucket that a value falls in, as a BIGINT. Spark's bitmap functions split integers into buckets of 32768 values (one 4 KiB bitmap each); `bitmap_bit_position` gives the position within the bucket. A positive value maps to `1 + (value - 1) / 32768`, so 1 to 32768 are bucket 1. Zero or a negative value maps to `value / 32768`, rounded toward zero, so -32767 to 0 are bucket 0. NULL returns NULL. DataFusion has no built-in `bitmap_bucket_number`.
+Returns the number of the bitmap bucket that a value falls in, as a BIGINT. Spark's bitmap functions split integers into buckets of 32768 values (one 4 KiB bitmap each). A positive value maps to `(value - 1) / 32768 + 1`, and zero or a negative value maps to `-value / 32768`. NULL returns NULL. DataFusion has no built-in `bitmap_bucket_number`.
 
 ```sql
 bitmap_bucket_number(expr)
@@ -82,15 +110,13 @@ bitmap_count(bitmap)
 ### Example
 
 ```sql
-> SELECT bitmap_count(X'1010');
-2
-> SELECT bitmap_count(X'FFFF');
-16
+> SELECT bitmap_count(unhex('ff'));
+8
 ```
 
 ## `equal_null`
 
-Returns true if the two arguments are equal or both NULL, and false otherwise. Never returns NULL. Same as Spark's `<=>` operator and DataFusion's `IS NOT DISTINCT FROM`, which it is rewritten to. The arguments are coerced to a common type, so `equal_null(1::int, 1.0::double)` is true; it is an error if they can't be compared. For floating-point values NaN equals NaN and 0.0 equals -0.0, including inside arrays and structs. DataFusion has no built-in `equal_null`.
+Returns true if `expr1` equals `expr2`, or if both are NULL; false otherwise.
 
 ```sql
 equal_null(expr1, expr2)
@@ -98,13 +124,13 @@ equal_null(expr1, expr2)
 
 ### Arguments
 
-- **expr1**: Expression of any comparable type.
-- **expr2**: Expression of a type comparable with `expr1`.
+- **expr1**: The first value to compare.
+- **expr2**: The second value to compare.
 
 ### Example
 
 ```sql
-> SELECT equal_null(3, 3);
+> SELECT equal_null(1, 1);
 true
 > SELECT equal_null(1, NULL);
 false
@@ -112,9 +138,32 @@ false
 true
 ```
 
+## `raise_error`
+
+Raises a runtime error with `expr` as the message, every time it is evaluated. The error is `[USER_RAISED_EXCEPTION] <expr> SQLSTATE: P0001` (Spark 4.0+ form; in Spark 3.4/3.5 it is a bare `java.lang.RuntimeException`). The argument is implicitly cast to STRING, so `raise_error(1)` raises with message `1`, and a NULL argument raises with message `null`. The return type is VOID (`Null`), so it can sit in a `CASE` branch alongside any other type. It is volatile and never foldable, so it only fires for rows that actually evaluate it: it does not raise during planning or constant folding, and it does not raise for zero input rows. The legacy flag `spark.sql.legacy.raiseErrorWithoutErrorClass` is not supported: the error-class form is always used. DataFusion has no built-in `raise_error`.
+
+```sql
+raise_error(expr)
+```
+
+### Arguments
+
+- **expr**: The error message, implicitly cast to STRING. NULL raises with message `null`.
+
+### Example
+
+```sql
+> SELECT raise_error('custom error message');
+-- error: [USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001
+> SELECT raise_error(NULL);
+-- error: [USER_RAISED_EXCEPTION] null SQLSTATE: P0001
+> SELECT raise_error(1);
+-- error: [USER_RAISED_EXCEPTION] 1 SQLSTATE: P0001
+```
+
 ## `spark_cast`
 
-Casts `expr` to `type` as Spark's `CAST(expr AS type)` does. The target type is a string literal in Spark's SQL type syntax: BOOLEAN, TINYINT (BYTE), SMALLINT (SHORT), INT (INTEGER), BIGINT (LONG), FLOAT (REAL), DOUBLE, DECIMAL(p, s) (DEC, NUMERIC), STRING, CHAR(n), VARCHAR(n), BINARY, DATE, TIMESTAMP (TIMESTAMP_LTZ), TIMESTAMP_NTZ, and ARRAY<...>, MAP<..., ...> and STRUCT<name: type, ...> of these. Type names are case-insensitive. CHAR and VARCHAR require a length and cast to STRING. INTERVAL, TIME, VARIANT, VOID and the geospatial types are not supported. The cast follows `datafusion.execution.enable_ansi_mode`, as Spark's follows `spark.sql.ansi.enabled`, and uses `datafusion.execution.time_zone` as the session time zone. Casts are being ported from Comet (https://github.com/apache/datafusion-spark/issues/88): a cast that Spark supports but this function does not yet returns a "not implemented yet" error, and a cast that Spark does not support returns a "not supported" error. Returns NULL if `expr` is NULL.
+Casts `expr` to `type`, using Spark-compatible casting rules.
 
 ```sql
 spark_cast(expr, type)
@@ -122,37 +171,34 @@ spark_cast(expr, type)
 
 ### Arguments
 
-- **expr**: Expression to cast.
-- **type**: The target type, as a string literal in Spark's SQL type syntax, such as 'int', 'decimal(10, 2)' or 'array<timestamp>'.
+- **expr**: The value to cast.
+- **type**: The type to cast to.
 
 ### Example
 
 ```sql
-> SELECT spark_cast(true, 'int');
-1
-> SELECT spark_cast(0, 'timestamp');
-1970-01-01T00:00:00Z
+> SELECT spark_cast('2024-01-01', 'date');
+2024-01-01
 ```
 
 ## `stack`
 
-Separates `expr1`, ..., `exprk` into `n` rows of `ceil(k / n)` columns named `col0`, `col1`, ... The values fill the rows in order, and the last rows are padded with NULLs. DataFusion has no built-in `stack`. In Spark, `stack` is a generator that returns rows. A scalar function returns one value per row, so here the rows are returned as a list of structs, which the caller (e.g. Comet, or `unnest` in SQL) is expected to expand. As in Spark, the list is never NULL, but its elements and fields can be. As in Spark, `n` must be an INT from 1 to 2147483647, and the values of a column must have the same type, which is the type of its first non-NULL value. NULLs, Arrow types of the same Spark type (such as `Utf8` and `Utf8View`), and integer literals that fit an INT column are cast to it. Unlike Spark, which accepts any constant `n` (such as `3 - 1`), `n` must be an integer literal, because the return type is planned before expressions are folded. The rows are materialized, so a very large `n`, such as `stack(2000000000, 1)`, is an error.
+Takes N rows and returns N values.
 
 ```sql
-stack(n, expr1[, ..., exprk])
+stack(n, expr1, ..., exprk)
 ```
 
 ### Arguments
 
-- **n**: Integer literal number of rows, from 1 to 2147483647.
-- **expr**: One or more values to separate into rows. The values of each column must have the same type.
+- **n**: The number of rows to return.
+- **expr1, ..., exprk**: The expressions to evaluate.
 
 ### Example
 
 ```sql
 > SELECT stack(2, 1, 2, 3);
-[{col0: 1, col1: 2}, {col0: 3, col1: NULL}]
-> SELECT unnest(stack(2, 'a', 1, 'b', 2));
-{col0: a, col1: 1}
-{col0: b, col1: 2}
+1
+2
+3
 ```
