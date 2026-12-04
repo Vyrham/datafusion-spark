@@ -61,6 +61,7 @@ pub(crate) fn java_float_text<F: LowerExp>(value: F) -> String {
     };
     // all significant digits; `exp` is the decimal exponent of the first one
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+
     let mut text = String::with_capacity(digits.len() + 8);
     text.push_str(sign);
     if (-3..7).contains(&exp) {
@@ -104,6 +105,7 @@ pub(crate) fn java_big_decimal_text(unscaled: &str, scale: i8) -> String {
         None => ("", unscaled),
     };
     let adjusted = -(scale as i64) + (coefficient.len() as i64 - 1);
+
     let mut text = String::with_capacity(coefficient.len() + 8);
     text.push_str(sign);
     if scale >= 0 && adjusted >= -6 {
