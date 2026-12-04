@@ -57,7 +57,6 @@ abs(expr)
 ### Arguments
 
 - **expr**: Numeric expression: integer, floating-point or decimal. NULL returns NULL.
-- **scale**: Optional foldable INT literal with the number of decimal places. Defaults to 0. A negative value rounds to the left of the decimal point. A NULL, non-literal or non-INT scale fails with `NON_FOLDABLE_ARGUMENT`.
 
 ### Example
 
@@ -230,7 +229,6 @@ ceil(expr)
 ### Arguments
 
 - **expr**: Numeric expression: integer, floating-point or decimal. NULL returns NULL.
-- **scale**: Optional foldable INT literal with the number of decimal places. Defaults to 0. A negative value rounds to the left of the decimal point. A NULL, non-literal or non-INT scale fails with `NON_FOLDABLE_ARGUMENT`.
 
 ### Example
 
@@ -578,7 +576,6 @@ round(expr[, scale])
 ### Arguments
 
 - **expr**: Numeric expression: integer, floating-point or decimal. NULL returns NULL.
-- **scale**: Optional foldable INT literal with the number of decimal places. Defaults to 0. A negative value rounds to the left of the decimal point. A NULL, non-literal or non-INT scale fails with `NON_FOLDABLE_ARGUMENT`.
 - **scale**: Optional constant integer number of decimal places. Defaults to 0. A negative value rounds to the left of the decimal point. NULL returns NULL.
 
 ### Example
