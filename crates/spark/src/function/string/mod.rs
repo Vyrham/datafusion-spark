@@ -16,6 +16,7 @@ pub mod encode;
 pub mod find_in_set;
 pub mod format_string;
 pub mod ilike;
+pub mod initcap;
 pub mod is_valid_utf8;
 pub mod length;
 pub mod like;
@@ -38,6 +39,7 @@ make_udf_function!(concat::SparkConcat, concat);
 make_udf_function!(concat_ws::SparkConcatWs, concat_ws);
 make_udf_function!(contains::SparkContains, contains);
 make_udf_function!(ilike::SparkILike, ilike);
+make_udf_function!(initcap::SparkInitcap, initcap);
 make_udf_function!(length::SparkLengthFunc, length);
 make_udf_function!(elt::SparkElt, elt);
 make_udf_function!(encode::SparkEncode, encode);
@@ -107,6 +109,11 @@ pub mod expr_fn {
         ilike,
         "Returns true if str matches pattern (case insensitive).",
         str pattern
+    ));
+    export_functions!((
+        initcap,
+        "Returns `str` with the first letter of each word in titlecase and every other letter in lowercase.",
+        str
     ));
     export_functions!((
         length,
@@ -179,6 +186,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         encode(),
         find_in_set(),
         ilike(),
+        initcap(),
         length(),
         like(),
         luhn_check(),
