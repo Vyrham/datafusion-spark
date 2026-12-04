@@ -33,7 +33,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [make_valid_utf8](#make_valid_utf8)
 - [printf](#printf)
 - [quote](#quote)
-- - [rpad](#rpad)
+- [rpad](#rpad)
 - [soundex](#soundex)
 - [space](#space)
 - [substr](#substr)
