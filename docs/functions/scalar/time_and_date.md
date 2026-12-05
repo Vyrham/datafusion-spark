@@ -488,7 +488,7 @@ NULL
 
 ## `make_ym_interval`
 
-Returns a year-month interval built from years and months. DataFusion has no built-in equivalent. Both arguments are optional from the right and default to 0, so `make_ym_interval()` is a zero interval. The result is an `Interval(YearMonth)`, a 32-bit count of months: years are multiplied by 12 first and months are added after, so `make_ym_interval(-1, 1)` is -11 months. Returns NULL if any argument is NULL. Overflow raises an `INTERVAL_ARITHMETIC_OVERFLOW` error, unlike `make_interval` and `make_dt_interval`, which return NULL on overflow.
+Returns a year-month interval built from years and months. DataFusion has no built-in equivalent. Both arguments are optional from the right and default to 0, so `make_ym_interval()` is a zero interval. The result is an `Interval(YearMonth)`, a 32-bit count of months: years are multiplied by 12 first and months are added after, so `make_ym_interval(-1, 1)` is -11 months. Returns NULL if any argument is NULL. Overflow raises an `INTERVAL_ARITHMETIC_OVERFLOW` error, unlike `make_interval` and `make_dt_interval`, which return NULL on overflow. DOUBLE, DECIMAL and STRING arguments are not implicitly cast to INT yet, unlike in Spark; they fail to plan until `SparkInputTypes::optional` lands (see #421).
 
 ```sql
 make_ym_interval([years[, months]])
@@ -511,7 +511,7 @@ make_ym_interval([years[, months]])
 > SELECT make_ym_interval();
 0 years 0 mons
 > SELECT make_ym_interval(178956971, 0);
--- error: [INTERVAL_ARITHMETIC_OVERFLOW] Integer overflow while operating with intervals. SQLSTATE: 22015
+-- error: [INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
 ```
 
 ## `minute`
