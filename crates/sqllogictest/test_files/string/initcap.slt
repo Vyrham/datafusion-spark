@@ -22,11 +22,11 @@
 # The expected values below are the ICU-on (Spark 4.0+) ones from
 # apache/datafusion-spark issue #208. With ICU mappings off (Spark 3.x)
 # some of them differ; the full ICU-off table is in the issue. The ICU-off
-# behaviour is not implemented.
+# behaviour is not implemented; tracked in apache/datafusion-spark#466.
 #
-# Expected values are cross-checked against a Python simulation of the
-# implementation (using unicodedata titlecase as the oracle); no PySpark
-# is available on this machine, so they are not PySpark-verified.
+# Expected values are the ICU-on (Spark 4.0+) ones, verified against Spark
+# 4.2.0 with the PySpark runner. With ICU mappings off (Spark 3.x) some of
+# them differ; those records are marked `# xfail spark<4.0` below.
 
 # Examples from the Spark documentation
 query T
@@ -85,6 +85,7 @@ SELECT initcap('ǳǱǲ');
 
 # Expansions: ß and ligatures titlecase to several code points
 # (the last value is U+0399 U+0308 U+0342)
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so ß and the ligatures titlecase differently
 query T
 SELECT initcap('ß ﬁ ﬃ ﬀ ﬆ ῗ');
 ----
@@ -96,16 +97,34 @@ SELECT initcap('FIDELİO');
 ----
 Fideli̇o
 
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so İ titlecases differently
 query T
 SELECT initcap('İo');
 ----
 İo
 
 # Deseret: titlecase of 𐐭 is 𐐅
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so the Deseret letter titlecases differently
 query T
 SELECT initcap('𐐭𝔸');
 ----
 𐐅𝔸
+
+# Titlecase of U+FB14, and final sigma after case-ignorable characters
+query T
+SELECT initcap('ﬔ');
+----
+Մե
+
+query T
+SELECT initcap('ΑΣ.Β');
+----
+Ασ.β
+
+query T
+SELECT initcap('Α.Σ');
+----
+Α.ς
 
 # NULL and empty string
 query T
@@ -125,7 +144,7 @@ SELECT initcap('abc123def');
 Abc123def
 
 query T
-SELECT initcap('o''neil');
+SELECT initcap(concat('o', chr(39), 'neil'));
 ----
 O'neil
 
@@ -170,6 +189,7 @@ SELECT arrow_typeof(initcap(arrow_cast('sPark sql', 'Utf8View')));
 Utf8View
 
 # LargeUtf8 input keeps its type
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so ß titlecases differently
 query T
 SELECT initcap(arrow_cast('ß', 'LargeUtf8'));
 ----
@@ -191,6 +211,7 @@ CREATE TABLE initcap_rows(id INT, a STRING) AS VALUES
     (6, ''),
     (7, CAST(NULL AS string));
 
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so the ß row differs
 query IT
 SELECT id, initcap(a) FROM initcap_rows ORDER BY id;
 ----
