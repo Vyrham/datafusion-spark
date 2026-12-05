@@ -37,6 +37,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [space](#space)
 - [substr](#substr)
 - [substring](#substring)
+- [translate](#translate)
 - [ucase](#ucase)
 - [upper](#upper)
 
@@ -415,7 +416,7 @@ _Alias of [format_string](#format_string)._
 
 ## `quote`
 
-Returns `str` wrapped in single quotes, with each single quote inside it escaped with a backslash. No other characters are escaped. DataFusion has no built-in equivalent. Values of other types are cast to a string first. NULL returns NULL.
+Returns `str` wrapped in single quotes, with each single quote inside it escaped with a backslash. No other characters are escaped. DataFusion has no built-in equivalent. Values of other types are cast to a string first. A timestamp is written as `yyyy-MM-dd HH:mm:ss[.fraction]` in the session time zone (`datafusion.execution.time_zone`, UTC when unset), with trailing zeros of the fraction dropped; a timestamp without a time zone is written as it is. Millisecond and nanosecond timestamps are cast to microseconds first, and nanosecond inputs drop digits below a microsecond. NULL returns NULL.
 
 ```sql
 quote(str)
@@ -423,7 +424,7 @@ quote(str)
 
 ### Arguments
 
-- **str**: Expression to quote. Non-string values are cast to a string. NULL returns NULL.
+- **str**: Expression to quote. Non-string values are cast to a string; timestamps use Spark's space-separated format in the session time zone. NULL returns NULL.
 
 ### Example
 
@@ -432,6 +433,8 @@ quote(str)
 'Spark'
 > SELECT quote('it''s');
 'it\'s'
+> SELECT quote(CAST('2024-01-15T12:30:45.120' AS TIMESTAMP));
+'2024-01-15 12:30:45.12'
 > SELECT quote(NULL);
 NULL
 ```
@@ -523,13 +526,36 @@ substr(str, pos[, length])
 
 - substr
 
+## `translate`
+
+Replaces each character of `input` that appears in `from` with the character at the same position in `to`. Uses the UTF8_BINARY collation: characters are Unicode code points and are matched exactly. Characters of `from` past the end of `to` are deleted, as is a character mapped to U+0000, because Spark uses U+0000 to mark a deletion. When a character appears more than once in `from`, its first position decides the mapping. Numbers, booleans, dates, timestamps and binary values are cast to strings; arrays, maps and structs are rejected. Returns NULL if any argument is NULL.
+
+```sql
+translate(input, from, to)
+```
+
+### Arguments
+
+- **input**: String expression to translate.
+- **from**: Characters to replace.
+- **to**: Replacement for the character at the same position in `from`.
+
+### Example
+
+```sql
+> SELECT translate('AaBbCc', 'abc', '123');
+A1B2C3
+> SELECT translate('translate', 'rnlt', '12');
+1a2sae
+```
+
 ## `ucase`
 
 _Alias of [upper](#upper)._
 
 ## `upper`
 
-Returns `str` with every character converted to uppercase, using the full Unicode case mapping on code points, so the output can be longer than the input (`ß` becomes `SS`). ASCII-only input takes a per-byte fast path. NULL returns NULL, and an empty string returns an empty string. Unlike DataFusion's `upper`, other atomic values (numbers, binary, dates) are cast to a string first, so `upper(123)` is `123`, and `ucase` is an alias. The mapping follows the locale-insensitive root rules, not Turkish rules, so `i` becomes `I` and `İ` stays `İ`.
+Returns `str` with every character converted to uppercase, using the full Unicode case mapping on code points, so the output can be longer than the input (`ß` becomes `SS`). ASCII-only input takes a per-byte fast path. NULL returns NULL, and an empty string returns an empty string. Unlike DataFusion's `upper`, other atomic values (integers, decimals, booleans, binary, dates and times) are cast to a string first, so `upper(123)` is `123`, and `ucase` is an alias. FLOAT, DOUBLE, TIMESTAMP and interval inputs are not accepted: DataFusion's cast to a string formats them differently from Spark (see apache/datafusion-spark#88). Binary input is decoded as UTF-8, replacing invalid byte sequences with U+FFFD, like `make_valid_utf8`. The mapping follows the locale-insensitive root rules, not Turkish rules, so `i` becomes `I` and `İ` stays `İ`. The case mapping follows the Rust standard library Unicode tables.
 
 ```sql
 upper(str)
@@ -537,7 +563,7 @@ upper(str)
 
 ### Arguments
 
-- **str**: String expression. Other atomic values are cast to a string first. NULL returns NULL.
+- **str**: String expression. Other atomic values are cast to a string first, except FLOAT, DOUBLE, TIMESTAMP and interval inputs, which are rejected. NULL returns NULL.
 
 ### Example
 
