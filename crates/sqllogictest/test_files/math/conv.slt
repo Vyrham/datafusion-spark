@@ -233,6 +233,39 @@ SELECT conv(CAST(1.5 AS double), CAST(10 AS int), CAST(2 AS int));
 ----
 1
 
+# Implicit casts: other atomic values are cast to a string first
+query T
+SELECT conv(true, 36, 10);
+----
+1389110
+
+query T
+SELECT conv(DATE '2024-01-02', 10, 10);
+----
+2024
+
+query T
+SELECT conv(X'3130', 10, 2);
+----
+1010
+
+# xfail spark: double-to-string casting differs (https://github.com/apache/datafusion-spark/issues/88).
+query T
+SELECT conv(CAST(123456789.0 AS DOUBLE), 10, 10);
+----
+123456789
+
+# xfail spark: binary-to-string casting differs (https://github.com/apache/datafusion-spark/issues/88).
+statement error Encountered non UTF-8 data
+SELECT conv(X'FF', 10, 10);
+
+# Types that cannot be cast to the declared input types are rejected
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `conv` requires the "STRING" type, however it has the type "ARRAY<STRING>"\. SQLSTATE: 42K09
+SELECT conv(make_array('1'), 10, 10);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `conv` requires the "INT" type, however it has the type "BOOLEAN"\. SQLSTATE: 42K09
+SELECT conv('10', true, 10);
+
 # LargeUtf8 and Utf8View inputs keep their type
 query T
 SELECT conv(arrow_cast('ff', 'LargeUtf8'), CAST(16 AS int), CAST(10 AS int));
@@ -264,6 +297,18 @@ SELECT conv(CAST('92233720368547758070' AS string), CAST(10 AS int), CAST(16 AS 
 query error \[ARITHMETIC_OVERFLOW\] Overflow in function conv\(\)
 SELECT conv(CAST('-92233720368547758070' AS string), CAST(10 AS int), CAST(16 AS int));
 
+# The same overflow through columns errors the whole query
+statement ok
+CREATE TABLE conv_overflow(id INT, num STRING) AS VALUES
+    (1, '100'),
+    (2, '92233720368547758070');
+
+query error \[ARITHMETIC_OVERFLOW\] Overflow in function conv\(\)
+SELECT conv(num, 10, 16) FROM conv_overflow ORDER BY id;
+
+statement ok
+DROP TABLE conv_overflow;
+
 statement ok
 SET datafusion.execution.enable_ansi_mode = false;
 
@@ -289,3 +334,72 @@ SELECT id, num, from_base, to_base, conv(num, from_base, to_base) FROM conv_rows
 
 statement ok
 DROP TABLE conv_rows;
+
+# Column shapes: the number comes from a column while the bases are literals,
+# so the bases are scalars broadcast over the array in `invoke_with_args`
+statement ok
+CREATE TABLE conv_nums(id INT, num STRING) AS VALUES
+    (1, '100'),
+    (2, 'ff'),
+    (3, 'big'),
+    (4, CAST(NULL AS string));
+
+query IT
+SELECT id, conv(num, 16, 10) FROM conv_nums ORDER BY id;
+----
+1 256
+2 255
+3 11
+4 NULL
+
+statement ok
+DROP TABLE conv_nums;
+
+# Column shapes: the number is a literal while the bases come from columns
+statement ok
+CREATE TABLE conv_bases(id INT, from_base INT, to_base INT) AS VALUES
+    (1, 2, 10),
+    (2, 16, 10),
+    (3, 10, 16),
+    (4, 37, 10),
+    (5, CAST(NULL AS int), 10);
+
+query IT
+SELECT id, conv('ff', from_base, to_base) FROM conv_bases ORDER BY id;
+----
+1 0
+2 255
+3 0
+4 NULL
+5 NULL
+
+statement ok
+DROP TABLE conv_bases;
+
+# Column shapes: all three arguments are columns, with NULLs and out-of-range
+# bases in the base columns as well as in `num`
+statement ok
+CREATE TABLE conv_mixed(id INT, num STRING, from_base INT, to_base INT) AS VALUES
+    (1, 'ff', 16, 10),
+    (2, '100', 2, 10),
+    (3, '100', CAST(NULL AS int), 10),
+    (4, '100', 10, CAST(NULL AS int)),
+    (5, '1234', 1, 10),
+    (6, '1234', 10, 37),
+    (7, CAST(NULL AS string), 10, 16),
+    (8, 'zz', 10, 10);
+
+query IT
+SELECT id, conv(num, from_base, to_base) FROM conv_mixed ORDER BY id;
+----
+1 255
+2 4
+3 NULL
+4 NULL
+5 NULL
+6 NULL
+7 NULL
+8 0
+
+statement ok
+DROP TABLE conv_mixed;
