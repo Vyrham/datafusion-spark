@@ -472,7 +472,10 @@ mod tests {
         // Titlecase of U+FB14, and final sigma after case-ignorable
         // characters (`.` is case-ignorable, so it does not end a word).
         assert_eq!(initcap_str("\u{fb14}"), "\u{544}\u{565}");
-        assert_eq!(initcap_str("\u{391}\u{3a3}.\u{392}"), "\u{391}\u{3c3}.\u{3b2}");
+        assert_eq!(
+            initcap_str("\u{391}\u{3a3}.\u{392}"),
+            "\u{391}\u{3c3}.\u{3b2}"
+        );
         assert_eq!(initcap_str("\u{391}.\u{3a3}"), "\u{391}.\u{3c2}");
         assert_eq!(initcap_str("abc123def"), "Abc123def");
         assert_eq!(initcap_str("a\tb"), "A\tb");
