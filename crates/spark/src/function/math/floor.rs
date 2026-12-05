@@ -7,10 +7,10 @@ use std::sync::Arc;
 use arrow::array::*;
 use arrow::compute::kernels::arity::unary;
 use arrow::datatypes::{
-    ArrowPrimitiveType, DECIMAL128_MAX_PRECISION, DataType, Decimal128Type,
-    Decimal32Type, Decimal64Type, FieldRef, Float16Type, Float32Type, Float64Type,
-    Int16Type, Int32Type, Int64Type, Int8Type, UInt16Type, UInt32Type, UInt64Type,
-    UInt8Type,
+    ArrowPrimitiveType, DECIMAL128_MAX_PRECISION, DataType, Decimal32Type, Decimal64Type,
+    Decimal128Type, DecimalType, FieldRef, Float16Type, Float32Type, Float64Type,
+    Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type,
+    UInt64Type,
 };
 use datafusion_common::{
     DataFusionError, Result, ScalarValue, exec_datafusion_err, exec_err, internal_err,
@@ -28,7 +28,7 @@ use crate::function::nullability::{SparkNullability, spark_nullability};
 /// Spark's `Floor` is a null-intolerant `UnaryMathExpression`, which is always nullable.
 const NULLABILITY: SparkNullability = SparkNullability::null_intolerant_always_nullable();
 
-/// Spark-compatible `Floor` expression.
+/// Spark-compatible `floor` expression.
 ///
 /// <https://spark.apache.org/docs/latest/api/sql/index.html#floor>
 #[user_doc(
@@ -110,13 +110,30 @@ fn coerce_one_arg(value_type: &DataType) -> Result<DataType> {
 
 /// The two-argument coercion: the value keeps its type (the cast to DECIMAL
 /// happens in `invoke_with_args`, so that FLOAT and DOUBLE go through Spark's
-/// shortest-representation cast rather than Arrow's); the scale must already be
-/// Int32, otherwise it is a `NON_FOLDABLE_ARGUMENT` error at analysis time.
-fn coerce_two_args(value_type: &DataType, scale_type: &DataType) -> Result<Vec<DataType>> {
+/// cast), except that Decimal32 and Decimal64 are widened to Decimal128.
+/// The scale must already be exactly INT: it is checked before any coercion,
+/// so `2L` or `CAST(2 AS SMALLINT)` is rejected with `NON_FOLDABLE_ARGUMENT`.
+fn coerce_two_args(
+    value_type: &DataType,
+    scale_type: &DataType,
+) -> Result<Vec<DataType>> {
+    let value_type = match unwrap_dictionary(value_type) {
+        DataType::Null => DataType::Decimal128(38, 18),
+        DataType::Decimal32(p, s)
+        | DataType::Decimal64(p, s)
+        | DataType::Decimal128(p, s) => DataType::Decimal128(*p, *s),
+        DataType::Decimal256(..) => {
+            return plan_err!("floor does not support Decimal256 inputs");
+        }
+        t if t.is_numeric() => t.clone(),
+        other => {
+            return plan_err!("floor requires a numeric or decimal input, got {other}");
+        }
+    };
     if !matches!(unwrap_dictionary(scale_type), DataType::Int32) {
         return Err(non_foldable_scale_error());
     }
-    Ok(vec![value_type.clone(), DataType::Int32])
+    Ok(vec![value_type, DataType::Int32])
 }
 
 /// The decimal Spark casts a numeric input to (`DecimalType.forType`): the
@@ -272,24 +289,17 @@ macro_rules! apply_int64 {
     };
 }
 
-fn spark_floor(
-    args: &[ColumnarValue],
-    return_type: &DataType,
-) -> Result<ColumnarValue> {
+fn spark_floor(args: &[ColumnarValue], return_type: &DataType) -> Result<ColumnarValue> {
     let value = &args[0];
     match value.data_type() {
-        DataType::Float32 => apply_int64!(
-            value,
-            arrow::datatypes::Float32Type,
-            ScalarValue::Float32,
-            |x| x.floor() as i64
-        ),
-        DataType::Float64 => apply_int64!(
-            value,
-            arrow::datatypes::Float64Type,
-            ScalarValue::Float64,
-            |x| x.floor() as i64
-        ),
+        DataType::Float32 => {
+            apply_int64!(value, Float32Type, ScalarValue::Float32, |x| x.floor()
+                as i64)
+        }
+        DataType::Float64 => {
+            apply_int64!(value, Float64Type, ScalarValue::Float64, |x| x.floor()
+                as i64)
+        }
         DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
             value.cast_to(&DataType::Int64, None)
         }
@@ -411,7 +421,11 @@ fn float_to_decimal(value: f64, precision: u8, scale: i8) -> FloatCast {
 /// Spark's `NUMERIC_VALUE_OUT_OF_RANGE` error for a FLOAT or DOUBLE that does
 /// not fit the decimal it is cast to, with ANSI mode on. The exact wording is
 /// unverified against Spark 4.0; see the PR description.
-fn numeric_out_of_range_cast_error(value: f64, precision: u8, scale: i8) -> DataFusionError {
+fn numeric_out_of_range_cast_error(
+    value: f64,
+    precision: u8,
+    scale: i8,
+) -> DataFusionError {
     exec_datafusion_err!(
         "[NUMERIC_VALUE_OUT_OF_RANGE] Cannot cast {value} to Decimal({precision}, {scale}): the value is out of range. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
     )
@@ -419,7 +433,11 @@ fn numeric_out_of_range_cast_error(value: f64, precision: u8, scale: i8) -> Data
 
 /// Widens an integer or small-decimal array to `Decimal128` with the given
 /// precision and scale, without changing any value.
-fn decimal_array_from_int<T>(array: &PrimitiveArray<T>, precision: u8, scale: i8) -> ArrayRef
+fn decimal_array_from_int<T>(
+    array: &PrimitiveArray<T>,
+    precision: u8,
+    scale: i8,
+) -> ArrayRef
 where
     T: ArrowPrimitiveType,
     T::Native: Into<i128>,
@@ -469,9 +487,7 @@ fn decimal_array_from_floats(
 fn to_decimal_array(array: &ArrayRef, eval_mode: EvalMode) -> Result<ArrayRef> {
     Ok(match array.data_type() {
         DataType::Null => new_null_array(&DataType::Decimal128(38, 18), array.len()),
-        DataType::Int8 => {
-            decimal_array_from_int(array.as_primitive::<Int8Type>(), 3, 0)
-        }
+        DataType::Int8 => decimal_array_from_int(array.as_primitive::<Int8Type>(), 3, 0),
         DataType::Int16 => {
             decimal_array_from_int(array.as_primitive::<Int16Type>(), 5, 0)
         }
@@ -548,7 +564,11 @@ fn floor_div_pow10(value: i128, exp: i64) -> i128 {
     let divisor = 10_i128.pow(exp as u32);
     let quotient = value / divisor;
     let remainder = value % divisor;
-    if remainder < 0 { quotient - 1 } else { quotient }
+    if remainder < 0 {
+        quotient - 1
+    } else {
+        quotient
+    }
 }
 
 /// Floors an unscaled decimal value to `scale` places (FLOOR rounding mode:
@@ -642,9 +662,7 @@ fn spark_floor_scale(
     let input_scale = match decimal.data_type() {
         DataType::Decimal128(_, s) => *s,
         other => {
-            return internal_err!(
-                "floor: expected a Decimal128 array, got {other}"
-            );
+            return internal_err!("floor: expected a Decimal128 array, got {other}");
         }
     };
     let result = floor_decimal_array(
@@ -709,7 +727,10 @@ mod tests {
         // The same value at the positive end fits: 10^37 - 1 floors to
         // 10^37 - 10, which has 37 digits.
         let value = 10_i128.pow(37) - 1;
-        assert_eq!(floor_decimal(value, 0, -1, 38, 0).unwrap(), 10_i128.pow(37) - 10);
+        assert_eq!(
+            floor_decimal(value, 0, -1, 38, 0).unwrap(),
+            10_i128.pow(37) - 10
+        );
     }
 
     #[test]
@@ -750,7 +771,10 @@ mod tests {
             FloatCast::Null
         ));
         assert!(matches!(float_to_decimal(0.0, 30, 15), FloatCast::Value(0)));
-        assert!(matches!(float_to_decimal(-0.0, 30, 15), FloatCast::Value(0)));
+        assert!(matches!(
+            float_to_decimal(-0.0, 30, 15),
+            FloatCast::Value(0)
+        ));
     }
 
     #[test]
@@ -803,7 +827,10 @@ mod tests {
             EvalMode::Legacy,
         )
         .unwrap();
-        assert_eq!(result, ColumnarValue::Scalar(ScalarValue::Decimal128(Some(1234), 5, 1)));
+        let ColumnarValue::Scalar(scalar) = result else {
+            panic!("expected a scalar, got {result:?}");
+        };
+        assert_eq!(scalar, ScalarValue::Decimal128(Some(1234), 5, 1));
 
         // floor(CAST(2.68 AS DOUBLE), 2) = 2.68 (Spark's cast, not Arrow's).
         let result = spark_floor_scale(
@@ -815,7 +842,10 @@ mod tests {
             EvalMode::Legacy,
         )
         .unwrap();
-        assert_eq!(result, ColumnarValue::Scalar(ScalarValue::Decimal128(Some(268), 18, 2)));
+        let ColumnarValue::Scalar(scalar) = result else {
+            panic!("expected a scalar, got {result:?}");
+        };
+        assert_eq!(scalar, ScalarValue::Decimal128(Some(268), 18, 2));
 
         // floor(CAST(1e16 AS DOUBLE), 2) is NULL with ANSI mode off.
         let result = spark_floor_scale(
@@ -827,7 +857,10 @@ mod tests {
             EvalMode::Legacy,
         )
         .unwrap();
-        assert_eq!(result, ColumnarValue::Scalar(ScalarValue::Decimal128(None, 18, 2)));
+        let ColumnarValue::Scalar(scalar) = result else {
+            panic!("expected a scalar, got {result:?}");
+        };
+        assert_eq!(scalar, ScalarValue::Decimal128(None, 18, 2));
 
         // ... and an error with ANSI mode on.
         let err = spark_floor_scale(
