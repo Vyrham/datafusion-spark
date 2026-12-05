@@ -2,8 +2,6 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-use std::sync::Arc;
-
 use arrow::array::{
     Array, ArrayAccessor, ArrayBuilder, ArrayRef, AsArray, GenericStringBuilder,
     OffsetSizeTrait, StringViewBuilder,
@@ -224,27 +222,38 @@ fn initcap_ascii(input: &str) -> String {
 }
 
 fn initcap_unicode(input: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
+    // Lowercase the whole row once: `str::to_lowercase` applies the Unicode
+    // `Final_Sigma` rule with the full `Cased` and `Case_Ignorable` tables,
+    // which is what Spark's ICU lowercasing does. Walking the lowered row
+    // in step with the input keeps the two aligned: every character
+    // lowercases to `c.to_lowercase().count()` characters.
+    let lowered = input.to_lowercase();
+    let mut lowered_chars = lowered.chars();
     let mut out = String::with_capacity(input.len());
     let mut word_start = true;
-    for (i, &c) in chars.iter().enumerate() {
+    for c in input.chars() {
         if c == ' ' {
+            // A space lowercases to itself; consume its one lowered character.
+            let _ = lowered_chars.next();
             out.push(' ');
             word_start = true;
             continue;
         }
+        let lowered_len = c.to_lowercase().count();
         if word_start {
+            // Skip this character's lowercased form; the titlecase mapping
+            // replaces it.
+            for _ in 0..lowered_len {
+                let _ = lowered_chars.next();
+            }
             push_titlecase(c, &mut out);
             word_start = false;
-        } else if c == '\u{3A3}' {
-            // `Σ` lowercases to `ς` at the end of a word and to `σ` elsewhere.
-            if is_word_final_sigma(&chars, i) {
-                out.push('\u{3C2}');
-            } else {
-                out.push('\u{3C3}');
-            }
         } else {
-            out.extend(c.to_lowercase());
+            for _ in 0..lowered_len {
+                if let Some(lc) = lowered_chars.next() {
+                    out.push(lc);
+                }
+            }
         }
     }
     out
@@ -317,103 +326,12 @@ fn push_titlecase(c: char, out: &mut String) {
         '\u{FB05}' => out.push_str("St"),
         '\u{FB06}' => out.push_str("St"),
         '\u{FB13}' => out.push_str("\u{544}\u{576}"),
-        '\u{FB14}' => out.push_str("\u{544}\u{575}"),
+        '\u{FB14}' => out.push_str("\u{544}\u{565}"),
         '\u{FB15}' => out.push_str("\u{544}\u{56B}"),
         '\u{FB16}' => out.push_str("\u{54E}\u{576}"),
         '\u{FB17}' => out.push_str("\u{544}\u{56D}"),
         _ => out.extend(c.to_uppercase()),
     }
-}
-
-/// Whether the `Σ` at `chars[i]` is word-final for the final-sigma rule:
-/// a cased letter precedes it and no cased letter follows it, with
-/// case-ignorable characters skipped on both sides (Unicode `Final_Sigma`,
-/// as in Spark's `followedByCasedLetter`).
-fn is_word_final_sigma(chars: &[char], i: usize) -> bool {
-    // A cased character before, skipping case-ignorables.
-    let mut preceded_by_cased = false;
-    for &c in chars[..i].iter().rev() {
-        if is_case_ignorable(c) {
-            continue;
-        }
-        preceded_by_cased = is_cased(c);
-        break;
-    }
-    if !preceded_by_cased {
-        return false;
-    }
-    // No cased character after, skipping case-ignorables.
-    for &c in &chars[i + 1..] {
-        if is_case_ignorable(c) {
-            continue;
-        }
-        return !is_cased(c);
-    }
-    true
-}
-
-/// Approximation of the Unicode `Cased` property: an uppercase, lowercase
-/// or titlecase letter. Rust's `char::is_uppercase` / `is_lowercase` do
-/// not cover the `Lt` titlecase letters, so those are listed explicitly.
-fn is_cased(c: char) -> bool {
-    c.is_uppercase()
-        || c.is_lowercase()
-        || matches!(c,
-            '\u{1C5}' | '\u{1C8}' | '\u{1CB}' | '\u{1F2}'
-            | '\u{1F88}'..='\u{1F8F}' | '\u{1F98}'..='\u{1F9F}' | '\u{1FA8}'..='\u{1FAF}'
-            | '\u{1FBC}' | '\u{1FCC}' | '\u{1FFC}'
-        )
-}
-
-/// Approximation of the Unicode `Case_Ignorable` property, used only to
-/// skip characters when deciding final sigma. It covers the combining
-/// marks (Mn/Me), format characters (Cf), spacing modifier letters (Lm)
-/// and the `Other_Case_Ignorable` punctuation. It is not exhaustive: a
-/// missed ignorable only changes the result for exotic inputs such as a
-/// combining mark between a sigma and its neighbouring letter.
-fn is_case_ignorable(c: char) -> bool {
-    matches!(c,
-        // Spacing modifier letters (Lm).
-        '\u{2B0}'..='\u{2FF}'
-        // Combining marks (Mn/Me).
-        | '\u{300}'..='\u{36F}'
-        | '\u{483}'..='\u{489}'
-        | '\u{591}'..='\u{5BD}'
-        | '\u{5BF}'
-        | '\u{5C1}'..='\u{5C2}'
-        | '\u{5C4}'..='\u{5C7}'
-        | '\u{610}'..='\u{61A}'
-        | '\u{64B}'..='\u{65F}'
-        | '\u{670}'
-        | '\u{6D6}'..='\u{6DC}'
-        | '\u{6DF}'..='\u{6E4}'
-        | '\u{6E7}'..='\u{6E8}'
-        | '\u{6EA}'..='\u{6ED}'
-        | '\u{711}'
-        | '\u{730}'..='\u{74A}'
-        | '\u{7A6}'..='\u{7B0}'
-        | '\u{7EB}'..='\u{7F3}'
-        | '\u{816}'..='\u{819}'
-        | '\u{81B}'..='\u{823}'
-        | '\u{825}'..='\u{827}'
-        | '\u{829}'..='\u{82D}'
-        | '\u{859}'..='\u{85B}'
-        | '\u{1AB0}'..='\u{1AFF}'
-        | '\u{1DC0}'..='\u{1DFF}'
-        | '\u{20D0}'..='\u{20FF}'
-        | '\u{3099}'..='\u{309A}'
-        | '\u{FE00}'..='\u{FE0F}'
-        | '\u{FE20}'..='\u{FE2F}'
-        | '\u{E0100}'..='\u{E01EF}'
-        // Format characters (Cf).
-        | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}'
-        | '\u{FEFF}'
-        // Other_Case_Ignorable punctuation.
-        | '\u{27}' | '\u{B7}' | '\u{387}' | '\u{2019}'
-        | '\u{2024}' | '\u{5F3}' | '\u{FF07}'
-    )
 }
 
 #[cfg(test)]
@@ -551,6 +469,11 @@ mod tests {
         assert_eq!(initcap_str("a🙃B🙃c"), "A🙃b🙃c");
         assert_eq!(initcap_str("aB 世 de"), "Ab 世 De");
         assert_eq!(initcap_str("o'neil"), "O'neil");
+        // Titlecase of U+FB14, and final sigma after case-ignorable
+        // characters (`.` is case-ignorable, so it does not end a word).
+        assert_eq!(initcap_str("\u{fb14}"), "\u{544}\u{565}");
+        assert_eq!(initcap_str("\u{391}\u{3a3}.\u{392}"), "\u{391}\u{3c3}.\u{3b2}");
+        assert_eq!(initcap_str("\u{391}.\u{3a3}"), "\u{391}.\u{3c2}");
         assert_eq!(initcap_str("abc123def"), "Abc123def");
         assert_eq!(initcap_str("a\tb"), "A\tb");
         assert_eq!(initcap_str("a\nb"), "A\nb");
