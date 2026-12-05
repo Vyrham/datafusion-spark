@@ -70,6 +70,12 @@ SELECT upper(CAST('İonic' AS string));
 ----
 İONIC
 
+# Dotless ı (U+0131) uppercases to I
+query T
+SELECT upper(CAST('ı' AS string));
+----
+I
+
 # Supplementary-plane characters: Deseret small letter uppercases,
 # math double-struck A is unchanged
 query T
@@ -94,10 +100,41 @@ SELECT upper(x'616263');
 ----
 ABC
 
+# Binary input with invalid UTF-8 is decoded lossily: invalid bytes become U+FFFD
+query T
+SELECT upper(CAST(x'61C262' AS BINARY));
+----
+A�B
+
+query T
+SELECT upper(CAST(x'FF' AS BINARY));
+----
+�
+
 query T
 SELECT upper(CAST('2024-01-02' AS date));
 ----
 2024-01-02
+
+# FLOAT, DOUBLE, TIMESTAMP and interval inputs are rejected: DataFusion's cast to
+# a string formats them differently from Spark (for example upper(CAST(1e20 AS
+# DOUBLE)) is 1E20 here but 1.0E20 in Spark). See apache/datafusion-spark#88.
+# (DataFusion parses INTERVAL '1' YEAR as MonthDayNano, so its type name is
+# "INTERVAL", not "INTERVAL YEAR TO MONTH".)
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "DOUBLE"\. SQLSTATE: 42K09
+SELECT upper(CAST(1e20 AS DOUBLE));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "FLOAT"\. SQLSTATE: 42K09
+SELECT upper(CAST(1.5 AS FLOAT));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "TIMESTAMP_NTZ"\. SQLSTATE: 42K09
+SELECT upper(TIMESTAMP '2024-01-02 03:04:05');
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "INTERVAL"\. SQLSTATE: 42K09
+SELECT upper(INTERVAL '1' DAY);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "INTERVAL"\. SQLSTATE: 42K09
+SELECT upper(INTERVAL '1' YEAR);
 
 # Utf8View input keeps its type
 query T
