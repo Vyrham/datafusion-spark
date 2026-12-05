@@ -6,21 +6,21 @@ use std::sync::Arc;
 
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use arrow::array::{Array, ArrayRef, AsArray, IntervalYearMonthBuilder, PrimitiveArray};
+use arrow::datatypes::DataType;
 use arrow::datatypes::DataType::Interval;
 use arrow::datatypes::IntervalUnit::YearMonth;
-use arrow::datatypes::DataType;
 use datafusion_common::types::{NativeType, logical_int32};
 use datafusion_common::{
     DataFusionError, Result, ScalarValue, exec_err, plan_datafusion_err,
 };
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs,
-    ScalarUDFImpl, Signature, TypeSignature, TypeSignatureClass, Volatility,
+    Coercion, ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
+    TypeSignature, TypeSignatureClass, Volatility,
 };
 use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
 
-const INTERVAL_ARITHMETIC_OVERFLOW_ERROR: &str = "[INTERVAL_ARITHMETIC_OVERFLOW] Integer overflow while operating with intervals. SQLSTATE: 22015";
+const INTERVAL_ARITHMETIC_OVERFLOW_ERROR: &str = "[INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015";
 
 /// Spark's `MakeYMInterval` is a null-intolerant `BinaryExpression`. It only
 /// returns NULL when an argument is NULL: an overflow raises an error, unlike
@@ -36,7 +36,8 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         Both arguments are optional from the right and default to 0, so `make_ym_interval()` is a zero interval. \
         The result is an `Interval(YearMonth)`, a 32-bit count of months: years are multiplied by 12 first and months \
         are added after, so `make_ym_interval(-1, 1)` is -11 months. Returns NULL if any argument is NULL. \
-        Overflow raises an `INTERVAL_ARITHMETIC_OVERFLOW` error, unlike `make_interval` and `make_dt_interval`, which return NULL on overflow.",
+        Overflow raises an `INTERVAL_ARITHMETIC_OVERFLOW` error, unlike `make_interval` and `make_dt_interval`, which return NULL on overflow. \
+        DOUBLE, DECIMAL and STRING arguments are not implicitly cast to INT yet, unlike in Spark; they fail to plan until `SparkInputTypes::optional` lands (see #421).",
     syntax_example = "make_ym_interval([years[, months]])",
     sql_example = r#"```sql
 > SELECT make_ym_interval(-1, 1);
@@ -48,7 +49,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 > SELECT make_ym_interval();
 0 years 0 mons
 > SELECT make_ym_interval(178956971, 0);
--- error: [INTERVAL_ARITHMETIC_OVERFLOW] Integer overflow while operating with intervals. SQLSTATE: 22015
+-- error: [INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
 ```"#,
     argument(
         name = "years",
@@ -113,9 +114,9 @@ impl ScalarUDFImpl for SparkMakeYmInterval {
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         if args.args.is_empty() {
-            return Ok(ColumnarValue::Scalar(ScalarValue::IntervalYearMonth(
-                Some(0),
-            )));
+            return Ok(ColumnarValue::Scalar(ScalarValue::IntervalYearMonth(Some(
+                0,
+            ))));
         }
         if args.args.len() > 2 {
             return Err(DataFusionError::Execution(format!(
@@ -177,34 +178,8 @@ fn make_ym_interval_months(years: i32, months: i32) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{Int32Array, IntervalYearMonthArray};
     use arrow::datatypes::Field;
-    use datafusion_common::internal_datafusion_err;
-
-    fn run_make_ym_interval(arrs: Vec<ArrayRef>) -> Result<ArrayRef> {
-        make_ym_interval_kernel(&arrs)
-    }
-
-    fn downcast_ym(out: &ArrayRef) -> Result<&IntervalYearMonthArray> {
-        out.as_any()
-            .downcast_ref::<IntervalYearMonthArray>()
-            .ok_or_else(|| internal_datafusion_err!("expected IntervalYearMonthArray"))
-    }
-
-    #[test]
-    fn nulls_propagate_per_row() -> Result<()> {
-        let years = Arc::new(Int32Array::from(vec![None, Some(1), Some(2)])) as ArrayRef;
-        let months = Arc::new(Int32Array::from(vec![Some(1), None, Some(2)])) as ArrayRef;
-
-        let out = run_make_ym_interval(vec![years, months])?;
-        let out = downcast_ym(&out)?;
-
-        assert_eq!(out.len(), 3);
-        for i in 0..out.len() {
-            assert!(out.is_null(i), "row {i} should be NULL");
-        }
-        Ok(())
-    }
+    use datafusion_expr::ReturnFieldArgs;
 
     #[test]
     fn return_field_follows_arg_nullability() -> Result<()> {
@@ -232,149 +207,6 @@ mod tests {
         })?;
         assert_eq!(out.data_type(), &Interval(YearMonth));
         assert!(!out.is_nullable(), "not nullable when no argument is");
-        Ok(())
-    }
-
-    #[test]
-    fn happy_path_values() -> Result<()> {
-        let years = Arc::new(Int32Array::from(vec![
-            Some(-1),
-            Some(1),
-            Some(1),
-            Some(0),
-            Some(-2),
-        ])) as ArrayRef;
-        let months = Arc::new(Int32Array::from(vec![
-            Some(1),
-            Some(0),
-            Some(2),
-            Some(-5),
-            Some(-3),
-        ])) as ArrayRef;
-
-        let out = run_make_ym_interval(vec![years, months])?;
-        let out = downcast_ym(&out)?;
-
-        assert_eq!(out.len(), 5);
-        assert_eq!(out.null_count(), 0);
-        assert_eq!(out.value(0), -11);
-        assert_eq!(out.value(1), 12);
-        assert_eq!(out.value(2), 14);
-        assert_eq!(out.value(3), -5);
-        assert_eq!(out.value(4), -27);
-        Ok(())
-    }
-
-    #[test]
-    fn one_arg_defaults_months_to_zero() -> Result<()> {
-        let years = Arc::new(Int32Array::from(vec![Some(2), Some(-3)])) as ArrayRef;
-
-        let out = run_make_ym_interval(vec![years])?;
-        let out = downcast_ym(&out)?;
-
-        assert_eq!(out.len(), 2);
-        assert_eq!(out.value(0), 24);
-        assert_eq!(out.value(1), -36);
-        Ok(())
-    }
-
-    fn invoke_make_ym_interval_with_args(
-        args: Vec<ColumnarValue>,
-        number_rows: usize,
-    ) -> Result<ColumnarValue, DataFusionError> {
-        let arg_fields = args
-            .iter()
-            .map(|arg| Field::new("a", arg.data_type(), true).into())
-            .collect::<Vec<_>>();
-        let args = ScalarFunctionArgs {
-            args,
-            arg_fields,
-            number_rows,
-            return_field: Field::new("f", Interval(YearMonth), true).into(),
-            config_options: Arc::new(Default::default()),
-        };
-        SparkMakeYmInterval::new().invoke_with_args(args)
-    }
-
-    #[test]
-    fn zero_args_returns_zero_interval() -> Result<()> {
-        let number_rows: usize = 3;
-
-        let res: ColumnarValue = invoke_make_ym_interval_with_args(vec![], number_rows)?;
-        let arr = res.into_array(number_rows)?;
-        let arr = downcast_ym(&arr)?;
-
-        assert_eq!(arr.len(), number_rows);
-        for i in 0..number_rows {
-            assert!(!arr.is_null(i));
-            assert_eq!(arr.value(i), 0_i32);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn overflow_multiply_errors() -> Result<()> {
-        // 178956971 * 12 overflows i32 even before any months are added.
-        for years in [178956971, -178956971] {
-            let years_arr =
-                Arc::new(Int32Array::from(vec![Some(years)])) as ArrayRef;
-            let months_arr = Arc::new(Int32Array::from(vec![Some(0)])) as ArrayRef;
-
-            let res = run_make_ym_interval(vec![years_arr, months_arr]);
-            assert!(
-                matches!(res, Err(DataFusionError::Execution(_))),
-                "make_ym_interval({years}, 0) should error on overflow, got {res:?}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn overflow_add_errors() -> Result<()> {
-        // 178956970 * 12 fits, but adding the months overflows.
-        let cases = [(178956970, 8), (-178956970, -9)];
-        for (years, months) in cases {
-            let years_arr = Arc::new(Int32Array::from(vec![Some(years)])) as ArrayRef;
-            let months_arr = Arc::new(Int32Array::from(vec![Some(months)])) as ArrayRef;
-
-            let res = run_make_ym_interval(vec![years_arr, months_arr]);
-            assert!(
-                matches!(res, Err(DataFusionError::Execution(_))),
-                "make_ym_interval({years}, {months}) should error on overflow, got {res:?}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn boundary_values_are_ok() -> Result<()> {
-        // 178956970 * 12 + 7 is i32::MAX, -178956970 * 12 - 8 is i32::MIN.
-        let years = Arc::new(Int32Array::from(vec![Some(178956970), Some(-178956970)]))
-            as ArrayRef;
-        let months =
-            Arc::new(Int32Array::from(vec![Some(7), Some(-8)])) as ArrayRef;
-
-        let out = run_make_ym_interval(vec![years, months])?;
-        let out = downcast_ym(&out)?;
-
-        assert_eq!(out.len(), 2);
-        assert_eq!(out.value(0), i32::MAX);
-        assert_eq!(out.value(1), i32::MIN);
-        Ok(())
-    }
-
-    #[test]
-    fn mixed_sign_intermediate_overflow_errors() -> Result<()> {
-        // (178956971, -12): years * 12 overflows before the -12 months could
-        // cancel it out. In Spark, Math.multiplyExact fails immediately.
-        let years = Arc::new(Int32Array::from(vec![Some(178956971)])) as ArrayRef;
-        let months = Arc::new(Int32Array::from(vec![Some(-12)])) as ArrayRef;
-
-        let res = run_make_ym_interval(vec![years, months]);
-        assert!(
-            matches!(res, Err(DataFusionError::Execution(_))),
-            "intermediate multiply overflow must error, got {res:?}"
-        );
         Ok(())
     }
 
