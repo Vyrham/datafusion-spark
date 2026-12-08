@@ -89,11 +89,11 @@ array_join(array, delimiter[, nullReplacement])
 ### Arguments
 
 - **array**: Array to join. Any element type that can be cast to STRING is accepted; a nested array is a planning error. NULL returns NULL.
-- **delimiter**: String written between elements. Must already be a STRING. other types are a planning error. NULL returns NULL.
+- **delimiter**: String written between elements. Must already be a STRING; other types are a planning error. NULL returns NULL.
 - **nullReplacement**: String written for each NULL element instead of skipping it. Must already be a STRING. NULL returns NULL, even when the array has no NULL elements.
- 
-  ### Example
-   
+
+### Example
+
 ```sql
 > SELECT array_join(array('hello', 'world'), ' ');
 hello world
