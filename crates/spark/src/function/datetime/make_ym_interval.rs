@@ -4,21 +4,23 @@
 
 use std::sync::Arc;
 
-use crate::function::nullability::{SparkNullability, spark_nullability};
 use arrow::array::{Array, ArrayRef, AsArray, IntervalYearMonthBuilder, PrimitiveArray};
 use arrow::datatypes::DataType;
 use arrow::datatypes::DataType::Interval;
 use arrow::datatypes::IntervalUnit::YearMonth;
-use datafusion_common::types::{NativeType, logical_int32};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::{
     DataFusionError, Result, ScalarValue, exec_err, plan_datafusion_err,
 };
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
-    TypeSignature, TypeSignatureClass, Volatility,
+    ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+    Signature, Volatility,
 };
 use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
+
+use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
+use crate::function::nullability::{SparkNullability, spark_nullability};
 
 const INTERVAL_ARITHMETIC_OVERFLOW_ERROR: &str = "[INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015";
 
@@ -36,8 +38,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         Both arguments are optional from the right and default to 0, so `make_ym_interval()` is a zero interval. \
         The result is an `Interval(YearMonth)`, a 32-bit count of months: years are multiplied by 12 first and months \
         are added after, so `make_ym_interval(-1, 1)` is -11 months. Returns NULL if any argument is NULL. \
-        Overflow raises an `INTERVAL_ARITHMETIC_OVERFLOW` error, unlike `make_interval` and `make_dt_interval`, which return NULL on overflow. \
-        DOUBLE, DECIMAL and STRING arguments are not implicitly cast to INT yet, unlike in Spark; they fail to plan until `SparkInputTypes::optional` lands (see #421).",
+        Overflow raises an `INTERVAL_ARITHMETIC_OVERFLOW` error, unlike `make_interval` and `make_dt_interval`, which return NULL on overflow.",
     syntax_example = "make_ym_interval([years[, months]])",
     sql_example = r#"```sql
 > SELECT make_ym_interval(-1, 1);
@@ -62,7 +63,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkMakeYmInterval {
-    signature: Signature,
+    input_types: SparkInputTypes,
 }
 
 impl Default for SparkMakeYmInterval {
@@ -73,22 +74,12 @@ impl Default for SparkMakeYmInterval {
 
 impl SparkMakeYmInterval {
     pub fn new() -> Self {
-        let int32 = Coercion::new_implicit(
-            TypeSignatureClass::Native(logical_int32()),
-            vec![TypeSignatureClass::Integer],
-            NativeType::Int32,
-        );
-
-        let variants = vec![
-            TypeSignature::Nullary,
-            // (years)
-            TypeSignature::Coercible(vec![int32.clone()]),
-            // (years, months)
-            TypeSignature::Coercible(vec![int32.clone(), int32.clone()]),
-        ];
-
         Self {
-            signature: Signature::one_of(variants, Volatility::Immutable),
+            input_types: SparkInputTypes::optional(
+                vec![],
+                vec![SparkInputType::Integer, SparkInputType::Integer],
+                Volatility::Immutable,
+            ),
         }
     }
 }
@@ -103,7 +94,16 @@ impl ScalarUDFImpl for SparkMakeYmInterval {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        self.input_types.coerce(self.name(), arg_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self { input_types }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
