@@ -275,7 +275,7 @@ NULL
 
 ## `initcap`
 
-Returns `str` with the first letter of each word in titlecase and every other letter in lowercase. A word starts at the beginning of the string or right after an ASCII space; tabs, newlines and punctuation do not start a word, so `initcap('a.b,c')` is `A.b,c`. The titlecase mapping is the ICU one used by Spark 4.0 and later: it differs from uppercase for digraphs (`ǆ` becomes `ǅ`, not `Ǆ`) and can produce several code points (`ß` becomes `Ss`). A capital sigma becomes `ς` at the end of a word and `σ` elsewhere, and `İ` inside a word becomes `i` + U+0307. NULL returns NULL, and an empty string returns an empty string. Other atomic values are cast to a string first, so `initcap(123)` is `123`. DataFusion's `initcap` instead splits words at any non-alphanumeric character and titlecases with uppercase. Only the default `UTF8_BINARY` collation is supported; the Spark 3.x behaviour with ICU mappings off is not implemented.
+Returns `str` with the first letter of each word in titlecase and every other letter in lowercase. A word starts at the beginning of the string or right after an ASCII space; tabs, newlines and punctuation do not start a word, so `initcap('a.b,c')` is `A.b,c`. The titlecase mapping is the ICU one used by Spark 4.0 and later: it differs from uppercase for digraphs (`ǆ` becomes `ǅ`, not `Ǆ`) and can produce several code points (`ß` becomes `Ss`). A capital sigma becomes `ς` at the end of a word and `σ` elsewhere, and `İ` inside a word becomes `i` + U+0307. NULL returns NULL, and an empty string returns an empty string. Other atomic values are cast to a string first, so `initcap(123)` is `123`. FLOAT, DOUBLE, TIMESTAMP and interval inputs, and decimals with a scale above 6, are not accepted: DataFusion's cast to a string formats them differently from Spark (see apache/datafusion-spark#88). Binary input is decoded as UTF-8, replacing invalid byte sequences with U+FFFD, like `make_valid_utf8`. DataFusion's `initcap` instead splits words at any non-alphanumeric character and titlecases with uppercase. Only the default `UTF8_BINARY` collation is supported; the Spark 3.x behaviour with ICU mappings off is not implemented.
 
 ```sql
 initcap(str)
@@ -283,7 +283,7 @@ initcap(str)
 
 ### Arguments
 
-- **str**: String expression. Other atomic values are cast to a string first. NULL returns NULL.
+- **str**: String expression. Other atomic values are cast to a string first, except FLOAT, DOUBLE, TIMESTAMP and interval inputs, and decimals with a scale above 6, which are rejected. NULL returns NULL.
 
 ### Example
 
