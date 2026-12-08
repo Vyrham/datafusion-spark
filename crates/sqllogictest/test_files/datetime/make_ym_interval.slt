@@ -106,10 +106,27 @@ SELECT make_ym_interval(-178956970, -9);
 statement error \[INTERVAL_ARITHMETIC_OVERFLOW\.WITHOUT_SUGGESTION\] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
 SELECT make_ym_interval(178956971, -12);
 
-# DOUBLE, DECIMAL and STRING arguments do not implicitly cast to INT yet
-# (unlike Spark); they fail to plan until SparkInputTypes::optional lands (#421)
-query error
+# DOUBLE, DECIMAL and STRING arguments are implicitly cast to INT, as in
+# Spark (values verified against Spark 4.2)
+query ?
 SELECT make_ym_interval(1.5, 2);
+----
+1 years 2 mons
+
+query ?
+SELECT make_ym_interval('2', '3');
+----
+2 years 3 mons
+
+# A BIGINT outside the INT range raises an error, as Spark's CAST_OVERFLOW does
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query error Can't cast value 3000000000 to type Int32
+SELECT make_ym_interval(3000000000, 0);
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
 
 # Array input: a mix of values and NULL rows
 statement ok
