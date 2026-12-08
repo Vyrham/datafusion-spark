@@ -11,11 +11,6 @@
 ## Original Query: SELECT upper('SparkSql');
 ## PySpark 3.5.5 Result: {'upper(SparkSql)': 'SPARKSQL', 'typeof(upper(SparkSql))': 'string', 'typeof(SparkSql)': 'string'}
 
-# Expected values below come from apache/datafusion-spark#206, which took them from
-# Spark's CollationSupportSuite.testUpper. They were not re-verified against a running
-# Spark here (no JDK/PySpark on this machine); re-check the trickier Unicode cases
-# against PySpark before relying on them.
-
 # Basic ASCII input
 query T
 SELECT upper(CAST('SparkSql' AS string));
@@ -111,6 +106,19 @@ SELECT upper(CAST(x'FF' AS BINARY));
 ----
 �
 
+# Assert the decoded bytes exactly: 0xFF becomes U+FFFD (EF BF BD).
+# xfail spark<4.0: intended: Spark 3.5 keeps the raw bytes (41FF42)
+query T
+SELECT hex(upper(X'61FF62'));
+----
+41EFBFBD42
+
+# A BinaryView scalar decodes to a Utf8 scalar, not Utf8View
+query T
+SELECT upper(arrow_cast(X'61FF62', 'BinaryView'));
+----
+A�B
+
 query T
 SELECT upper(CAST('2024-01-02' AS date));
 ----
@@ -120,32 +128,56 @@ SELECT upper(CAST('2024-01-02' AS date));
 # a string formats them differently from Spark (for example upper(CAST(1e20 AS
 # DOUBLE)) is 1E20 here but 1.0E20 in Spark). See apache/datafusion-spark#88.
 # (DataFusion parses INTERVAL '1' YEAR as MonthDayNano, so its type name is
-# "INTERVAL", not "INTERVAL YEAR TO MONTH".)
+# "INTERVAL", not "INTERVAL YEAR TO MONTH".) Spark returns a value for each of
+# these instead of erroring, so they are marked xfail on Spark.
+# Spark returns 1.0E20
+# xfail spark: upper rejects a DOUBLE argument that Spark casts to a string (https://github.com/apache/datafusion-spark/issues/88)
 query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "DOUBLE"\. SQLSTATE: 42K09
 SELECT upper(CAST(1e20 AS DOUBLE));
 
+# Spark returns 1.5
+# xfail spark: upper rejects a FLOAT argument that Spark casts to a string (https://github.com/apache/datafusion-spark/issues/88)
 query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "FLOAT"\. SQLSTATE: 42K09
 SELECT upper(CAST(1.5 AS FLOAT));
 
+# Spark returns 2024-01-02 03:04:05
+# xfail spark: upper rejects a TIMESTAMP argument that Spark casts to a string (https://github.com/apache/datafusion-spark/issues/88)
 query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "TIMESTAMP_NTZ"\. SQLSTATE: 42K09
 SELECT upper(TIMESTAMP '2024-01-02 03:04:05');
 
+# Spark returns INTERVAL '1' DAY
+# xfail spark: upper rejects an INTERVAL argument that Spark casts to a string (https://github.com/apache/datafusion-spark/issues/88)
 query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "INTERVAL"\. SQLSTATE: 42K09
 SELECT upper(INTERVAL '1' DAY);
 
+# Spark returns INTERVAL '1' YEAR
+# xfail spark: upper rejects an INTERVAL argument that Spark casts to a string (https://github.com/apache/datafusion-spark/issues/88)
 query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "INTERVAL"\. SQLSTATE: 42K09
 SELECT upper(INTERVAL '1' YEAR);
 
+# Decimals with a scale above 6 are rejected: Spark formats them in scientific
+# notation, so CAST(0 AS DECIMAL(10,8)) is 0E-8 there but 0.00000000 here.
+# Spark returns 0E-8
+# xfail spark: upper rejects a DECIMAL(10,8) argument that Spark casts to a string (https://github.com/apache/datafusion-spark/issues/88)
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "DECIMAL\(10,8\)"\. SQLSTATE: 42K09
+SELECT upper(CAST(0 AS DECIMAL(10,8)));
+
 # Utf8View input keeps its type
 query T
-SELECT upper(arrow_cast('SparkSql', 'Utf8View'));
+SELECT upper(CAST('SparkSql' AS VARCHAR));
 ----
 SPARKSQL
 
 query T
-SELECT arrow_typeof(upper(arrow_cast('SparkSql', 'Utf8View')));
+SELECT arrow_typeof(upper(CAST('SparkSql' AS VARCHAR)));
 ----
 Utf8View
+
+# Dictionary input is unpacked to its value type
+query T
+SELECT upper(arrow_cast('ab', 'Dictionary(Int32, Utf8)'));
+----
+AB
 
 # LargeUtf8 input keeps its type
 query T
