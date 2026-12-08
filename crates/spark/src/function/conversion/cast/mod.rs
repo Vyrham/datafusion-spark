@@ -19,7 +19,7 @@ mod boolean;
 mod data_type;
 mod numeric;
 mod udf;
-pub(crate) mod utils;
+mod utils;
 
 use std::sync::Arc;
 
