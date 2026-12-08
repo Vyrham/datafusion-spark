@@ -6,17 +6,16 @@ use std::fmt::LowerExp;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, AsArray, OffsetSizeTrait, PrimitiveArray, StringArray,
-    StringBuilder,
+    Array, ArrayRef, AsArray, OffsetSizeTrait, PrimitiveArray, StringArray, StringBuilder,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::compute::cast as arrow_cast;
 use arrow::datatypes::{
-    DataType, Decimal128Type, Decimal256Type, Decimal32Type, DecimalType, Field,
-    Float32Type, Float64Type, IntervalDayTime, IntervalDayTimeType,
+    ArrowNativeType, DataType, Decimal32Type, Decimal128Type, Decimal256Type,
+    DecimalType, Field, Float32Type, Float64Type, IntervalDayTime, IntervalDayTimeType,
     IntervalMonthDayNano, IntervalMonthDayNanoType, IntervalYearMonthType,
-    Time32MillisecondType, Time32SecondType, Time64MicrosecondType,
-    Time64NanosecondType, TimeUnit,
+    Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
+    TimeUnit, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use datafusion_common::{Result, ScalarValue, exec_err, internal_err, plan_err};
 use datafusion_expr::{
@@ -26,10 +25,9 @@ use datafusion_expr::{
 use datafusion_macros::user_doc;
 use num_traits::Float;
 
-use crate::function::conversion::cast::utils::{
-    java_big_decimal_text, java_float_text,
-};
 use crate::function::conversion::cast::{SparkCastOptions, cast_array};
+use crate::function::decimal_utils::java_big_decimal_text;
+use crate::function::float_utils::java_float_text;
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use crate::function::type_coercion::spark_sql_type;
 use crate::{EvalMode, SparkTimeZone};
@@ -169,13 +167,12 @@ impl ScalarUDFImpl for SparkArrayJoin {
             .map_or("UTC", |tz| tz.as_str());
         let cast_options = match SparkTimeZone::parse(timezone) {
             Ok(timezone) => SparkCastOptions::new(eval_mode).with_timezone(timezone),
-            Err(e) => SparkCastOptions::new(eval_mode).without_timezone_because(
-                format!("the session time zone '{timezone}' is not supported: {e}"),
-            ),
+            Err(e) => SparkCastOptions::new(eval_mode).without_timezone_because(format!(
+                "the session time zone '{timezone}' is not supported: {e}"
+            )),
         };
 
-        let result =
-            array_join_kernel(array, delimiter, replacement, &cast_options)?;
+        let result = array_join_kernel(array, delimiter, replacement, &cast_options)?;
         if is_scalar {
             Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(
                 &result, 0,
@@ -250,6 +247,10 @@ fn element_castable_to_string(element: &DataType) -> bool {
         | Int16
         | Int32
         | Int64
+        | UInt8
+        | UInt16
+        | UInt32
+        | UInt64
         | Float32
         | Float64
         | Decimal32(_, _)
@@ -287,9 +288,11 @@ fn array_join_kernel(
     let delimiter = cast_array(Arc::clone(delimiter), &DataType::Utf8, options)?;
     let delimiter = delimiter.as_string::<i32>();
     let replacement = match replacement {
-        Some(replacement) => {
-            Some(cast_array(Arc::clone(replacement), &DataType::Utf8, options)?)
-        }
+        Some(replacement) => Some(cast_array(
+            Arc::clone(replacement),
+            &DataType::Utf8,
+            options,
+        )?),
         None => None,
     };
     let replacement = replacement.as_ref().map(|r| r.as_string::<i32>());
@@ -302,13 +305,13 @@ fn array_join_kernel(
             // converted, as `array_position` does.
             let base = offsets[0].as_usize();
             let len = offsets[offsets.len() - 1].as_usize() - base;
-            let strings =
-                elements_to_strings(&list.values().slice(base, len), options)?;
+            let strings = elements_to_strings(&list.values().slice(base, len), options)?;
+            let strings = strings.as_string::<i32>();
             Ok(join_offset_rows(
                 offsets,
                 base,
                 list.nulls(),
-                &strings,
+                strings,
                 delimiter,
                 replacement,
             ))
@@ -318,13 +321,13 @@ fn array_join_kernel(
             let offsets = list.offsets();
             let base = offsets[0].as_usize();
             let len = offsets[offsets.len() - 1].as_usize() - base;
-            let strings =
-                elements_to_strings(&list.values().slice(base, len), options)?;
+            let strings = elements_to_strings(&list.values().slice(base, len), options)?;
+            let strings = strings.as_string::<i32>();
             Ok(join_offset_rows(
                 offsets,
                 base,
                 list.nulls(),
-                &strings,
+                strings,
                 delimiter,
                 replacement,
             ))
@@ -332,16 +335,16 @@ fn array_join_kernel(
         DataType::FixedSizeList(_, _) => {
             let list = array.as_fixed_size_list();
             let value_length = list.value_length() as usize;
-            let values = list.values().slice(
-                list.offset() * value_length,
-                list.len() * value_length,
-            );
+            let values = list
+                .values()
+                .slice(list.offset() * value_length, list.len() * value_length);
             let strings = elements_to_strings(&values, options)?;
+            let strings = strings.as_string::<i32>();
             Ok(join_fixed_size_rows(
                 list.len(),
                 value_length,
                 list.nulls(),
-                &strings,
+                strings,
                 delimiter,
                 replacement,
             ))
@@ -472,21 +475,39 @@ fn elements_to_strings(
         // session time zone for timestamps.
         DataType::Null
         | DataType::Utf8
-        | DataType::LargeUtf8
-        | DataType::Utf8View
         | DataType::Boolean
         | DataType::Int8
         | DataType::Int16
         | DataType::Int32
         | DataType::Int64
         | DataType::Date32 => cast_array(values, &DataType::Utf8, options),
+        // LargeUtf8 and Utf8View hold the same strings as Utf8; Arrow's
+        // cast only changes the layout, so the values are identical.
+        DataType::LargeUtf8 | DataType::Utf8View => {
+            Ok(arrow_cast(&values, &DataType::Utf8)?)
+        }
+        DataType::UInt8 => {
+            Ok(primitive_strings(values.as_primitive::<UInt8Type>(), |v| {
+                v.to_string()
+            }))
+        }
+        DataType::UInt16 => Ok(primitive_strings(
+            values.as_primitive::<UInt16Type>(),
+            |v| v.to_string(),
+        )),
+        DataType::UInt32 => Ok(primitive_strings(
+            values.as_primitive::<UInt32Type>(),
+            |v| v.to_string(),
+        )),
+        DataType::UInt64 => Ok(primitive_strings(
+            values.as_primitive::<UInt64Type>(),
+            |v| v.to_string(),
+        )),
         // Spark's timestamps are microseconds since the epoch; a timestamp of
         // another unit, as a SQL literal produces, is converted first.
         DataType::Timestamp(unit, tz) if unit != TimeUnit::Microsecond => {
-            let micros = arrow_cast(
-                &values,
-                &DataType::Timestamp(TimeUnit::Microsecond, tz),
-            )?;
+            let micros =
+                arrow_cast(&values, &DataType::Timestamp(TimeUnit::Microsecond, tz))?;
             cast_array(micros, &DataType::Utf8, options)
         }
         DataType::Timestamp(_, _) => cast_array(values, &DataType::Utf8, options),
@@ -545,18 +566,15 @@ fn elements_to_strings(
                 )
             },
         )),
-        DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth) => {
-            Ok(primitive_strings(
-                values.as_primitive::<IntervalYearMonthType>(),
-                |months| {
-                    format!(
-                        "{} years {} mons",
-                        months.div_euclid(12),
-                        months.rem_euclid(12)
-                    )
-                },
-            ))
-        }
+        DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth) => Ok(
+            primitive_strings(values.as_primitive::<IntervalYearMonthType>(), |months| {
+                format!(
+                    "{} years {} mons",
+                    months.div_euclid(12),
+                    months.rem_euclid(12)
+                )
+            }),
+        ),
         DataType::Interval(arrow::datatypes::IntervalUnit::DayTime) => {
             Ok(primitive_strings(
                 values.as_primitive::<IntervalDayTimeType>(),
@@ -587,7 +605,7 @@ fn elements_to_strings(
         )),
         other => internal_err!(
             "array_join does not support element type {}",
-            spark_sql_type(other)
+            spark_sql_type(&other)
         ),
     }
 }
@@ -728,7 +746,7 @@ fn format_time_of_day(total_seconds: i64, nanos: u32) -> String {
 
 /// Formats a day-time interval the way Spark's CAST from a day-time interval
 /// does: all four parts are always shown, and the seconds carry six fraction
-/// digits (`1 days 12 hours 30 mins 1.001001 secs`,
+/// digits (`1 days 12 hours 30 mins 1.001000 secs`,
 /// `2 days 0 hours 0 mins 0.000000 secs`).
 fn day_time_text(value: IntervalDayTime) -> String {
     let micros = i64::from(value.milliseconds) * 1_000;
@@ -772,8 +790,10 @@ fn month_day_nano_text(value: IntervalMonthDayNano) -> String {
     if mins != 0 {
         parts.push(format!("{mins} mins"));
     }
-    if secs != 0 || frac != 0 || parts.is_empty() {
+    if secs != 0 || frac != 0 {
         parts.push(format!("{secs}.{frac:09} secs"));
+    } else if parts.is_empty() {
+        parts.push("0 secs".to_string());
     }
     parts.join(" ")
 }
@@ -783,7 +803,7 @@ mod tests {
     use super::*;
     use crate::function::utils::test::test_scalar_function;
     use arrow::array::{
-        ArrayRef, BinaryArray, Decimal128Array, Float64Array, Int64Array,
+        ArrayRef, BinaryBuilder, Decimal128Array, Float64Array, Int64Array,
         IntervalYearMonthArray, ListArray, ListBuilder, StringArray,
     };
     use arrow::datatypes::{Field, Int32Type};
@@ -843,10 +863,7 @@ mod tests {
 
     fn strings(array: &ArrayRef) -> Vec<Option<String>> {
         let array = array.as_string::<i32>();
-        array
-            .iter()
-            .map(|v| v.map(|s| s.to_string()))
-            .collect()
+        array.iter().map(|v| v.map(|s| s.to_string())).collect()
     }
 
     #[test]
@@ -866,7 +883,7 @@ mod tests {
         ));
         let delim = Arc::new(Field::new("d", DataType::Utf8, false));
         let out = func.return_field_from_args(ReturnFieldArgs {
-            arg_fields: &[list, delim],
+            arg_fields: &[list, Arc::clone(&delim)],
             scalar_arguments: &[None, None],
         })?;
         assert_eq!(out.data_type(), &DataType::Utf8);
@@ -891,6 +908,7 @@ mod tests {
         let cases = [
             DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
             DataType::List(Arc::new(Field::new("item", DataType::Int64, true))),
+            DataType::List(Arc::new(Field::new("item", DataType::UInt64, true))),
             DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
             DataType::LargeList(Arc::new(Field::new(
                 "item",
@@ -916,7 +934,8 @@ mod tests {
             .coerce_types(&[DataType::Int64, DataType::Utf8])
             .unwrap_err();
         assert!(
-            err.to_string().contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
+            err.to_string()
+                .contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
             "unexpected error: {err}"
         );
         assert!(
@@ -935,11 +954,10 @@ mod tests {
             DataType::List(Arc::new(Field::new("item", DataType::Int32, true))),
             true,
         )));
-        let err = func
-            .coerce_types(&[nested, DataType::Utf8])
-            .unwrap_err();
+        let err = func.coerce_types(&[nested, DataType::Utf8]).unwrap_err();
         assert!(
-            err.to_string().contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
+            err.to_string()
+                .contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
             "unexpected error: {err}"
         );
         assert!(
@@ -958,7 +976,8 @@ mod tests {
             .coerce_types(&[array_type, DataType::Int32])
             .unwrap_err();
         assert!(
-            err.to_string().contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
+            err.to_string()
+                .contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
             "unexpected error: {err}"
         );
         assert!(
@@ -978,7 +997,8 @@ mod tests {
             .coerce_types(&[array_type, DataType::Utf8, DataType::Boolean])
             .unwrap_err();
         assert!(
-            err.to_string().contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
+            err.to_string()
+                .contains("[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]"),
             "unexpected error: {err}"
         );
         assert!(
@@ -996,7 +1016,8 @@ mod tests {
             DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)));
         let err = func.coerce_types(&[array_type]).unwrap_err();
         assert!(
-            err.to_string().contains("[WRONG_NUM_ARGS.WITHOUT_SUGGESTION]"),
+            err.to_string()
+                .contains("[WRONG_NUM_ARGS.WITHOUT_SUGGESTION]"),
             "unexpected error: {err}"
         );
     }
@@ -1049,8 +1070,7 @@ mod tests {
             Some(vec![None]),
             Some(vec![Some(1), Some(2)]),
         ]);
-        let delimiter =
-            Arc::new(StringArray::from(vec![",", ",", ","])) as ArrayRef;
+        let delimiter = Arc::new(StringArray::from(vec![",", ",", ","])) as ArrayRef;
         let replacement =
             Arc::new(StringArray::from(vec!["NULL", "NULL", "NULL"])) as ArrayRef;
         let out = invoke(array, delimiter, Some(replacement))?;
@@ -1072,21 +1092,13 @@ mod tests {
             Some(vec![Some(1)]),
             Some(vec![Some(1)]),
         ]);
-        let delimiter = Arc::new(StringArray::from(vec![
-            Some(","),
-            None,
-            Some(","),
-        ])) as ArrayRef;
-        let replacement = Arc::new(StringArray::from(vec![
-            Some("NULL"),
-            Some("NULL"),
-            None,
-        ])) as ArrayRef;
+        let delimiter =
+            Arc::new(StringArray::from(vec![Some(","), None, Some(",")])) as ArrayRef;
+        let replacement =
+            Arc::new(StringArray::from(vec![Some("NULL"), Some("NULL"), None]))
+                as ArrayRef;
         let out = invoke(array, delimiter, Some(replacement))?;
-        assert_eq!(
-            strings(&out),
-            vec![Some("1".to_string()), None, None,]
-        );
+        assert_eq!(strings(&out), vec![Some("1".to_string()), None, None,]);
         Ok(())
     }
 
@@ -1120,8 +1132,7 @@ mod tests {
         ) as ArrayRef;
         let field = Arc::new(Field::new("item", values.data_type().clone(), true));
         let offsets = OffsetBuffer::new(vec![0, 3].into());
-        let array =
-            Arc::new(ListArray::new(field, offsets, values, None)) as ArrayRef;
+        let array = Arc::new(ListArray::new(field, offsets, values, None)) as ArrayRef;
         let delimiter = Arc::new(StringArray::from(vec![", "])) as ArrayRef;
 
         let out = invoke_with_mode(
@@ -1130,10 +1141,7 @@ mod tests {
             None,
             EvalMode::Legacy,
         )?;
-        assert_eq!(
-            strings(&out),
-            vec![Some("1.0E-7, 0.00000150".to_string())]
-        );
+        assert_eq!(strings(&out), vec![Some("1.0E-7, 0.00000150".to_string())]);
 
         let out = invoke_with_mode(array, delimiter, None, EvalMode::Ansi)?;
         assert_eq!(
@@ -1195,7 +1203,7 @@ mod tests {
                 days: 1,
                 milliseconds: 45_001_001,
             }),
-            "1 days 12 hours 30 mins 1.001001 secs"
+            "1 days 12 hours 30 mins 1.001000 secs"
         );
         assert_eq!(
             day_time_text(IntervalDayTime {
@@ -1211,14 +1219,11 @@ mod tests {
         // YearMonth intervals have no SQL constructor on main yet
         // (`make_ym_interval` is a separate, unmerged PR), so build the array
         // directly instead of going through the `.slt`.
-        let values = Arc::new(IntervalYearMonthArray::from(vec![
-            Some(14),
-            Some(0),
-        ])) as ArrayRef;
+        let values =
+            Arc::new(IntervalYearMonthArray::from(vec![Some(14), Some(0)])) as ArrayRef;
         let field = Arc::new(Field::new("item", values.data_type().clone(), true));
         let offsets = OffsetBuffer::new(vec![0, 2].into());
-        let array =
-            Arc::new(ListArray::new(field, offsets, values, None)) as ArrayRef;
+        let array = Arc::new(ListArray::new(field, offsets, values, None)) as ArrayRef;
         let delimiter = Arc::new(StringArray::from(vec![", "])) as ArrayRef;
         let out = invoke(array, delimiter, None)?;
         assert_eq!(
@@ -1235,9 +1240,11 @@ mod tests {
             SparkArrayJoin::new(),
             vec![
                 ColumnarValue::Scalar(ScalarValue::List(Arc::new(
-                    ListArray::from_iter_primitive::<Int32Type, _, _>(vec![Some(
-                        vec![Some(1), None, Some(2)],
-                    )]),
+                    ListArray::from_iter_primitive::<Int32Type, _, _>(vec![Some(vec![
+                        Some(1),
+                        None,
+                        Some(2)
+                    ],)]),
                 ))),
                 ColumnarValue::Scalar(ScalarValue::Utf8(Some(",".to_string()))),
             ],
@@ -1251,9 +1258,9 @@ mod tests {
 
     #[test]
     fn test_binary_elements_are_lossy_utf8() -> Result<()> {
-        let mut builder = ListBuilder::new(BinaryArray::builder(0));
+        let mut builder = ListBuilder::new(BinaryBuilder::new());
         builder.values().append_value(b"a");
-        builder.values().append_value(&[0xff, b'b']);
+        builder.values().append_value([0xff, b'b']);
         builder.append(true);
         let array = Arc::new(builder.finish()) as ArrayRef;
         let delimiter = Arc::new(StringArray::from(vec![","])) as ArrayRef;

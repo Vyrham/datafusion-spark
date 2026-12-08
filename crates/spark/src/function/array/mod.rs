@@ -48,7 +48,7 @@ pub mod expr_fn {
         array_join,
         "Returns the elements of the array joined into a single string, with delimiter between them (Spark semantics).",
         array delimiter null_replacement
-        ));
+    ));
     export_functions!((
         array_position,
         "Returns the 1-based position of the element in the array, or 0 if not found (Spark semantics).",
