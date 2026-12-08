@@ -2,23 +2,21 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-use arrow::array::{Array, ArrayRef, LargeStringArray, StringArray};
 use arrow::datatypes::{DataType, Field, FieldRef};
-use datafusion_common::cast::{
-    as_binary_array, as_binary_view_array, as_large_binary_array,
-};
 use datafusion_common::config::ConfigOptions;
-use datafusion_common::{Result, ScalarValue, internal_err, plan_err};
+use datafusion_common::{Result, internal_err};
 use datafusion_expr::{
     ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
     ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_functions::string::upper::UpperFunc;
+use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
 use std::sync::Arc;
 
+use super::make_valid_utf8::spark_make_valid_utf8_inner;
 use crate::function::implicit_cast::{
-    SparkInputType, SparkInputTypes, spark_layout, spark_sql_type,
+    SparkInputType, SparkInputTypes, check_string_cast_input, spark_layout,
 };
 use crate::function::nullability::{SparkNullability, spark_nullability};
 
@@ -37,8 +35,8 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         Unlike DataFusion's `upper`, other atomic values (integers, decimals, \
         booleans, binary, dates and times) are cast to a string first, so \
         `upper(123)` is `123`, and `ucase` is an alias. FLOAT, DOUBLE, TIMESTAMP \
-        and interval inputs are not accepted: DataFusion's cast to a string formats \
-        them differently from Spark (see apache/datafusion-spark#88). Binary input \
+        and interval inputs, and decimals with a scale above 6, are not accepted: \
+        DataFusion's cast to a string formats them differently from Spark (see apache/datafusion-spark#88). Binary input \
         is decoded as UTF-8, replacing invalid byte sequences with U+FFFD, like \
         `make_valid_utf8`. The mapping follows the locale-insensitive root rules, \
         not Turkish rules, so `i` becomes `I` and `İ` stays `İ`. The case mapping \
@@ -60,13 +58,14 @@ NULL
     argument(
         name = "str",
         description = "String expression. Other atomic values are cast to a string \
-            first, except FLOAT, DOUBLE, TIMESTAMP and interval inputs, which are \
-            rejected. NULL returns NULL."
+            first, except FLOAT, DOUBLE, TIMESTAMP and interval inputs, and decimals \
+            with a scale above 6, which are rejected. NULL returns NULL."
     )
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkUpper {
     input_types: SparkInputTypes,
+    inner: UpperFunc,
     aliases: Vec<String>,
 }
 
@@ -86,6 +85,7 @@ impl SparkUpper {
                 vec![SparkInputType::String],
                 Volatility::Immutable,
             ),
+            inner: UpperFunc::new(),
             aliases: vec![String::from("ucase")],
         }
     }
@@ -103,28 +103,9 @@ impl ScalarUDFImpl for SparkUpper {
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         if arg_types.len() == 1 {
             let layout = spark_layout(&arg_types[0]);
-            // FLOAT, DOUBLE, TIMESTAMP and interval inputs are not accepted for
-            // now: DataFusion's cast to a string formats them differently from
-            // Spark (for example `upper(CAST(1e20 AS DOUBLE))` is `1E20` here but
-            // `1.0E20` in Spark), so accepting them would silently return wrong
-            // results. See apache/datafusion-spark#88 for the CAST work that
-            // would close the gap.
-            if matches!(
-                layout,
-                DataType::Float16
-                    | DataType::Float32
-                    | DataType::Float64
-                    | DataType::Timestamp(_, _)
-                    | DataType::Interval(_)
-                    | DataType::Duration(_)
-            ) {
-                return plan_err!(
-                    "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of \
-                     `upper` requires the \"STRING\" type, however it has the type \"{}\". \
-                     SQLSTATE: 42K09",
-                    spark_sql_type(&layout)
-                );
-            }
+            // FLOAT, DOUBLE, TIMESTAMP, interval and wide-scale decimal inputs
+            // cannot be cast to a string faithfully (see `check_string_cast_input`).
+            check_string_cast_input(self.name(), &layout)?;
             // Binary input stays binary so the kernel can decode it lossily
             // (see `upper_decode_binary_args`): letting the analyzer cast it
             // to a string would fail on invalid UTF-8, while Spark decodes it
@@ -140,6 +121,7 @@ impl ScalarUDFImpl for SparkUpper {
         let input_types = self.input_types.with_config(config)?;
         Some(ScalarUDF::from(Self {
             input_types,
+            inner: UpperFunc::new(),
             aliases: self.aliases.clone(),
         }))
     }
@@ -189,7 +171,7 @@ impl ScalarUDFImpl for SparkUpper {
         } else {
             args
         };
-        UpperFunc::new().invoke_with_args(args)
+        self.inner.invoke_with_args(args)
     }
 }
 
@@ -197,19 +179,14 @@ impl ScalarUDFImpl for SparkUpper {
 /// sequences with U+FFFD, like `make_valid_utf8`.
 ///
 /// The argument, its field and the return field are all rewritten to the
-/// matching string type, so the `upper` kernel sees a plain string array.
+/// matching string type, so the `upper` kernel sees a plain string. This
+/// reuses `make_valid_utf8`'s kernel through `make_scalar_function`, which
+/// also handles a scalar argument: decoding the scalar by hand built a
+/// `Utf8View` scalar for a `BinaryView` input while the return field promised
+/// `Utf8`.
 fn upper_decode_binary_args(mut args: ScalarFunctionArgs) -> Result<ScalarFunctionArgs> {
-    let Some(string_type) = binary_string_type(&args.args[0].data_type()) else {
-        return Ok(args);
-    };
-    args.args[0] = match &args.args[0] {
-        ColumnarValue::Array(array) => {
-            ColumnarValue::Array(binary_to_string_array(array)?)
-        }
-        ColumnarValue::Scalar(scalar) => {
-            ColumnarValue::Scalar(binary_to_string_scalar(scalar)?)
-        }
-    };
+    args.args[0] = make_scalar_function(spark_make_valid_utf8_inner, vec![])(&args.args)?;
+    let string_type = args.args[0].data_type();
     args.arg_fields[0] = Arc::new(Field::new(
         args.arg_fields[0].name(),
         string_type.clone(),
@@ -221,69 +198,6 @@ fn upper_decode_binary_args(mut args: ScalarFunctionArgs) -> Result<ScalarFuncti
         args.return_field.is_nullable(),
     ));
     Ok(args)
-}
-
-/// The string type a binary type decodes to, or `None` when the type is not binary.
-fn binary_string_type(data_type: &DataType) -> Option<DataType> {
-    match data_type {
-        DataType::Binary | DataType::BinaryView => Some(DataType::Utf8),
-        DataType::LargeBinary => Some(DataType::LargeUtf8),
-        _ => None,
-    }
-}
-
-/// Decode a binary array to a string array, replacing invalid UTF-8 byte
-/// sequences with U+FFFD.
-fn binary_to_string_array(array: &ArrayRef) -> Result<ArrayRef> {
-    match array.data_type() {
-        DataType::Binary => Ok(Arc::new(
-            as_binary_array(array)?
-                .iter()
-                .map(|x| x.map(String::from_utf8_lossy))
-                .collect::<StringArray>(),
-        )),
-        DataType::BinaryView => Ok(Arc::new(
-            as_binary_view_array(array)?
-                .iter()
-                .map(|x| x.map(String::from_utf8_lossy))
-                .collect::<StringArray>(),
-        )),
-        DataType::LargeBinary => Ok(Arc::new(
-            as_large_binary_array(array)?
-                .iter()
-                .map(|x| x.map(String::from_utf8_lossy))
-                .collect::<LargeStringArray>(),
-        )),
-        data_type => internal_err!("upper does not support binary input: {data_type}"),
-    }
-}
-
-/// Decode a binary scalar to a string scalar, replacing invalid UTF-8 byte
-/// sequences with U+FFFD.
-fn binary_to_string_scalar(scalar: &ScalarValue) -> Result<ScalarValue> {
-    match scalar {
-        ScalarValue::Binary(bytes) => Ok(ScalarValue::Utf8(
-            bytes
-                .as_ref()
-                .map(|b| String::from_utf8_lossy(b).into_owned()),
-        )),
-        ScalarValue::BinaryView(bytes) => Ok(ScalarValue::Utf8View(
-            bytes
-                .as_ref()
-                .map(|b| String::from_utf8_lossy(b).into_owned()),
-        )),
-        ScalarValue::LargeBinary(bytes) => Ok(ScalarValue::LargeUtf8(
-            bytes
-                .as_ref()
-                .map(|b| String::from_utf8_lossy(b).into_owned()),
-        )),
-        scalar => {
-            internal_err!(
-                "upper does not support binary input: {}",
-                scalar.data_type()
-            )
-        }
-    }
 }
 
 #[cfg(test)]
@@ -375,6 +289,18 @@ mod tests {
             SparkUpper::new(),
             vec![ColumnarValue::Scalar(ScalarValue::Binary(Some(vec![
                 0x61, 0xC2, 0x62,
+            ])))],
+            Ok(Some("A\u{FFFD}B")),
+            &str,
+            DataType::Utf8,
+            StringArray
+        );
+        // A BinaryView scalar decodes to a Utf8 scalar, not Utf8View: the
+        // return field promises Utf8 for a BinaryView input.
+        test_scalar_function!(
+            SparkUpper::new(),
+            vec![ColumnarValue::Scalar(ScalarValue::BinaryView(Some(vec![
+                0x61, 0xFF, 0x62,
             ])))],
             Ok(Some("A\u{FFFD}B")),
             &str,
@@ -507,6 +433,9 @@ mod tests {
     fn test_rejected_input_types() {
         // FLOAT, DOUBLE, TIMESTAMP and interval inputs are rejected: DataFusion's
         // cast to a string formats them differently from Spark (see #88).
+        // So are decimals with a scale above 6: Spark formats those in
+        // scientific notation, so `CAST(0 AS DECIMAL(10,8))` is `0E-8` there
+        // but `0.00000000` here.
         let func = SparkUpper::new();
         for input in [
             DataType::Float32,
@@ -515,6 +444,8 @@ mod tests {
             DataType::Interval(IntervalUnit::YearMonth),
             DataType::Interval(IntervalUnit::MonthDayNano),
             DataType::Duration(TimeUnit::Microsecond),
+            DataType::Decimal128(10, 8),
+            DataType::Decimal256(38, 8),
         ] {
             let error = func
                 .coerce_types(std::slice::from_ref(&input))
