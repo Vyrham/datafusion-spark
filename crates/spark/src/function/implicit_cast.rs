@@ -422,6 +422,40 @@ pub(crate) fn spark_layout(data_type: &DataType) -> DataType {
     }
 }
 
+/// Reject an argument that a function casting its input to a string cannot
+/// faithfully handle, with Spark's `DATATYPE_MISMATCH` error.
+///
+/// FLOAT, DOUBLE, TIMESTAMP and interval inputs are rejected because
+/// DataFusion's cast to a string formats them differently from Spark (see
+/// #88), and DECIMALs with a scale above 6 are rejected because Java
+/// `BigDecimal.toString` switches to scientific notation there, so
+/// `CAST(0 AS DECIMAL(10,8))` is `0E-8` in Spark but `0.00000000` here.
+/// Shared by the string functions that cast their argument to a string
+/// (upper, lower, initcap); `data_type` is the argument's [`spark_layout`].
+pub(crate) fn check_string_cast_input(name: &str, data_type: &DataType) -> Result<()> {
+    let rejected = matches!(
+        data_type,
+        DataType::Float16
+            | DataType::Float32
+            | DataType::Float64
+            | DataType::Timestamp(_, _)
+            | DataType::Interval(_)
+            | DataType::Duration(_)
+    ) || matches!(
+        data_type,
+        DataType::Decimal128(_, scale) | DataType::Decimal256(_, scale) if *scale > 6
+    );
+    if rejected {
+        return plan_err!(
+            "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of \
+             `{name}` requires the \"STRING\" type, however it has the type \"{}\". \
+             SQLSTATE: 42K09",
+            spark_sql_type(data_type)
+        );
+    }
+    Ok(())
+}
+
 /// `TypeCoercion.implicitCast`, with ANSI mode off.
 fn legacy_implicit_cast(from: &DataType, expected: &SparkInputType) -> Option<DataType> {
     use SparkInputType as T;
