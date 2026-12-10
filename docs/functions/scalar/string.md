@@ -470,6 +470,7 @@ AABB000000
 > SELECT rpad('hi', NULL);
 NULL
 ```
+
 ## `soundex`
 
 Returns the four-character Soundex code of `str`: its first letter in upper case followed by three digits, padded with `0`. Letters are matched case-insensitively. A string that does not start with an ASCII letter (for example a digit, space, symbol or `Ñ`) is returned unchanged, as is the empty string. NULL returns NULL. DataFusion has no built-in equivalent.
