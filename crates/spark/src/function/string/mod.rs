@@ -163,7 +163,7 @@ pub mod expr_fn {
         rpad,
         "Returns `str` right-padded with `pad` to a length of `len`.",
         str len pad
-        ));
+    ));
     export_functions!((
         to_binary,
         "Converts the input str to a binary value based on the supplied fmt, which must be a case-insensitive literal of 'hex', 'utf-8', 'utf8' or 'base64'. Defaults to 'hex'.",

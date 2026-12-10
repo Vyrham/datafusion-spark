@@ -3,20 +3,18 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, AsArray, BinaryArrayType, BinaryViewBuilder, GenericBinaryArray,
-    GenericBinaryBuilder, GenericStringArray, GenericStringBuilder, Int32Array,
-    OffsetSizeTrait, StringArrayType, StringViewBuilder,
+    Array, ArrayBuilder, ArrayRef, AsArray, BinaryArrayType, BinaryViewBuilder,
+    GenericBinaryArray, GenericBinaryBuilder, GenericStringArray, GenericStringBuilder,
+    Int32Array, OffsetSizeTrait, StringArrayType, StringViewBuilder,
 };
 use arrow::datatypes::{DataType, FieldRef, IntervalUnit};
 use datafusion_common::cast::as_int32_array;
-use datafusion_common::types::{NativeType, logical_int32, logical_string};
 use datafusion_common::{DataFusionError, Result, exec_err, plan_err};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs,
-    ScalarUDFImpl, Signature, TypeSignature, TypeSignatureClass, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
+    Signature, Volatility,
 };
 use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
@@ -82,42 +80,19 @@ impl Default for SparkRPad {
 
 impl SparkRPad {
     pub fn new() -> Self {
-        let string = Coercion::new_exact(TypeSignatureClass::Native(logical_string()));
-        let binary = Coercion::new_exact(TypeSignatureClass::Binary);
-        let int32 = Coercion::new_implicit(
-            TypeSignatureClass::Native(logical_int32()),
-            vec![
-                TypeSignatureClass::Integer,
-                TypeSignatureClass::Numeric,
-                TypeSignatureClass::Decimal,
-                TypeSignatureClass::Native(logical_string()),
-            ],
-            NativeType::Int32,
-        );
         Self {
-            signature: Signature::one_of(
-                vec![
-                    TypeSignature::Coercible(vec![string.clone(), int32.clone()]),
-                    TypeSignature::Coercible(vec![
-                        string.clone(),
-                        int32.clone(),
-                        string.clone(),
-                    ]),
-                    TypeSignature::Coercible(vec![binary.clone(), int32.clone()]),
-                    TypeSignature::Coercible(vec![
-                        binary.clone(),
-                        int32.clone(),
-                        binary.clone(),
-                    ]),
-                ],
-                Volatility::Immutable,
-            )
-            .with_parameter_names(vec![
-                "str".to_string(),
-                "len".to_string(),
-                "pad".to_string(),
-            ])
-            .expect("valid parameter names"),
+            // `UserDefined` so the planner calls `coerce_types` below: the
+            // `Coercible` variants cannot express the binary-vs-string
+            // dispatch or the atomic-to-string casts, so with them the
+            // planner never ran the hand-written coercion (e.g. `rpad(2, 5,
+            // '?')` failed to match any signature). Mirrors `lpad`.
+            signature: Signature::user_defined(Volatility::Immutable)
+                .with_parameter_names(vec![
+                    "str".to_string(),
+                    "len".to_string(),
+                    "pad".to_string(),
+                ])
+                .expect("valid parameter names"),
             legacy_always_return_string: false,
         }
     }
@@ -357,7 +332,7 @@ fn spark_rpad(args: &[ArrayRef]) -> Result<ArrayRef> {
         DataType::Utf8 => {
             let str_array = args[0].as_string::<i32>();
             dispatch_string(
-                str_array,
+                &str_array,
                 len_array,
                 args.get(2),
                 GenericStringBuilder::<i32>::new(),
@@ -366,7 +341,7 @@ fn spark_rpad(args: &[ArrayRef]) -> Result<ArrayRef> {
         DataType::LargeUtf8 => {
             let str_array = args[0].as_string::<i64>();
             dispatch_string(
-                str_array,
+                &str_array,
                 len_array,
                 args.get(2),
                 GenericStringBuilder::<i64>::new(),
@@ -374,12 +349,12 @@ fn spark_rpad(args: &[ArrayRef]) -> Result<ArrayRef> {
         }
         DataType::Utf8View => {
             let str_array = args[0].as_string_view();
-            dispatch_string(str_array, len_array, args.get(2), StringViewBuilder::new())
+            dispatch_string(&str_array, len_array, args.get(2), StringViewBuilder::new())
         }
         DataType::Binary => {
             let str_array = args[0].as_binary::<i32>();
             dispatch_binary(
-                str_array,
+                &str_array,
                 len_array,
                 args.get(2),
                 GenericBinaryBuilder::<i32>::new(),
@@ -388,7 +363,7 @@ fn spark_rpad(args: &[ArrayRef]) -> Result<ArrayRef> {
         DataType::LargeBinary => {
             let str_array = args[0].as_binary::<i64>();
             dispatch_binary(
-                str_array,
+                &str_array,
                 len_array,
                 args.get(2),
                 GenericBinaryBuilder::<i64>::new(),
@@ -396,7 +371,7 @@ fn spark_rpad(args: &[ArrayRef]) -> Result<ArrayRef> {
         }
         DataType::BinaryView => {
             let str_array = args[0].as_binary_view();
-            dispatch_binary(str_array, len_array, args.get(2), BinaryViewBuilder::new())
+            dispatch_binary(&str_array, len_array, args.get(2), BinaryViewBuilder::new())
         }
         other => exec_err!(
             "Unsupported data type {other:?} for function `rpad`, expected Utf8, LargeUtf8, Utf8View, Binary, LargeBinary or BinaryView."
@@ -407,7 +382,7 @@ fn spark_rpad(args: &[ArrayRef]) -> Result<ArrayRef> {
 fn dispatch_string<'a, S, B>(
     str_array: &S,
     len_array: &Int32Array,
-    pad: Option<&ArrayRef>,
+    pad: Option<&'a ArrayRef>,
     builder: B,
 ) -> Result<ArrayRef>
 where
@@ -418,28 +393,26 @@ where
         None => spark_rpad_string_generic(
             str_array,
             len_array,
-            None::<&GenericStringArray<i32>>,
+            None::<&&GenericStringArray<i32>>,
             builder,
         ),
         Some(pad) => match pad.data_type() {
             DataType::Utf8 => spark_rpad_string_generic(
                 str_array,
                 len_array,
-                Some(pad.as_string::<i32>()),
+                Some(&pad.as_string::<i32>()),
                 builder,
             ),
             DataType::LargeUtf8 => spark_rpad_string_generic(
                 str_array,
                 len_array,
-                Some(pad.as_string::<i64>()),
+                Some(&pad.as_string::<i64>()),
                 builder,
             ),
-            DataType::Utf8View => spark_rpad_string_generic(
-                str_array,
-                len_array,
-                Some(pad.as_string_view()),
-                builder,
-            ),
+            DataType::Utf8View => {
+                let pad_array = pad.as_string_view();
+                spark_rpad_string_generic(str_array, len_array, Some(&pad_array), builder)
+            }
             other => exec_err!(
                 "Unsupported data type {other:?} for `pad` in function `rpad`, expected Utf8, LargeUtf8 or Utf8View."
             ),
@@ -450,7 +423,7 @@ where
 fn dispatch_binary<'a, S, B>(
     str_array: &S,
     len_array: &Int32Array,
-    pad: Option<&ArrayRef>,
+    pad: Option<&'a ArrayRef>,
     builder: B,
 ) -> Result<ArrayRef>
 where
@@ -461,28 +434,26 @@ where
         None => spark_rpad_binary_generic(
             str_array,
             len_array,
-            None::<&GenericBinaryArray<i32>>,
+            None::<&&GenericBinaryArray<i32>>,
             builder,
         ),
         Some(pad) => match pad.data_type() {
             DataType::Binary => spark_rpad_binary_generic(
                 str_array,
                 len_array,
-                Some(pad.as_binary::<i32>()),
+                Some(&pad.as_binary::<i32>()),
                 builder,
             ),
             DataType::LargeBinary => spark_rpad_binary_generic(
                 str_array,
                 len_array,
-                Some(pad.as_binary::<i64>()),
+                Some(&pad.as_binary::<i64>()),
                 builder,
             ),
-            DataType::BinaryView => spark_rpad_binary_generic(
-                str_array,
-                len_array,
-                Some(pad.as_binary_view()),
-                builder,
-            ),
+            DataType::BinaryView => {
+                let pad_array = pad.as_binary_view();
+                spark_rpad_binary_generic(str_array, len_array, Some(&pad_array), builder)
+            }
             other => exec_err!(
                 "Unsupported data type {other:?} for `pad` in function `rpad`, expected Binary, LargeBinary or BinaryView."
             ),
@@ -703,11 +674,13 @@ pub(crate) fn rpad_binary_value<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::function::utils::test::test_scalar_function;
     use arrow::array::{
-        BinaryArray, BinaryViewArray, Int32Array, LargeBinaryArray, LargeStringArray,
-        StringArray, StringViewArray,
+        BinaryArray, BinaryViewArray, LargeBinaryArray, LargeStringArray, StringArray,
+        StringViewArray,
     };
     use arrow::datatypes::Field;
     use datafusion_common::{DataFusionError, ScalarValue};
@@ -756,47 +729,45 @@ mod tests {
     // The expected value is an owned `Option<Vec<u8>>`, bound once so the
     // slice passed to the test macro does not borrow a temporary.
     macro_rules! test_rpad_binary {
-        ($INPUT:expr, $LEN:expr, $PAD:expr, $EXPECTED:expr) => {
-            {
-                let expected: Option<Vec<u8>> = $EXPECTED;
-                test_scalar_function!(
-                    SparkRPad::new(),
-                    vec![
-                        ColumnarValue::Scalar(ScalarValue::Binary($INPUT)),
-                        ColumnarValue::Scalar(ScalarValue::Int32($LEN)),
-                        ColumnarValue::Scalar(ScalarValue::Binary($PAD)),
-                    ],
-                    Ok(expected.as_deref()),
-                    &[u8],
-                    DataType::Binary,
-                    BinaryArray
-                );
-                test_scalar_function!(
-                    SparkRPad::new(),
-                    vec![
-                        ColumnarValue::Scalar(ScalarValue::LargeBinary($INPUT)),
-                        ColumnarValue::Scalar(ScalarValue::Int32($LEN)),
-                        ColumnarValue::Scalar(ScalarValue::LargeBinary($PAD)),
-                    ],
-                    Ok(expected.as_deref()),
-                    &[u8],
-                    DataType::LargeBinary,
-                    LargeBinaryArray
-                );
-                test_scalar_function!(
-                    SparkRPad::new(),
-                    vec![
-                        ColumnarValue::Scalar(ScalarValue::BinaryView($INPUT)),
-                        ColumnarValue::Scalar(ScalarValue::Int32($LEN)),
-                        ColumnarValue::Scalar(ScalarValue::BinaryView($PAD)),
-                    ],
-                    Ok(expected.as_deref()),
-                    &[u8],
-                    DataType::BinaryView,
-                    BinaryViewArray
-                );
-            }
-        };
+        ($INPUT:expr, $LEN:expr, $PAD:expr, $EXPECTED:expr) => {{
+            let expected: Option<Vec<u8>> = $EXPECTED;
+            test_scalar_function!(
+                SparkRPad::new(),
+                vec![
+                    ColumnarValue::Scalar(ScalarValue::Binary($INPUT)),
+                    ColumnarValue::Scalar(ScalarValue::Int32($LEN)),
+                    ColumnarValue::Scalar(ScalarValue::Binary($PAD)),
+                ],
+                Ok(expected.as_deref()),
+                &[u8],
+                DataType::Binary,
+                BinaryArray
+            );
+            test_scalar_function!(
+                SparkRPad::new(),
+                vec![
+                    ColumnarValue::Scalar(ScalarValue::LargeBinary($INPUT)),
+                    ColumnarValue::Scalar(ScalarValue::Int32($LEN)),
+                    ColumnarValue::Scalar(ScalarValue::LargeBinary($PAD)),
+                ],
+                Ok(expected.as_deref()),
+                &[u8],
+                DataType::LargeBinary,
+                LargeBinaryArray
+            );
+            test_scalar_function!(
+                SparkRPad::new(),
+                vec![
+                    ColumnarValue::Scalar(ScalarValue::BinaryView($INPUT)),
+                    ColumnarValue::Scalar(ScalarValue::Int32($LEN)),
+                    ColumnarValue::Scalar(ScalarValue::BinaryView($PAD)),
+                ],
+                Ok(expected.as_deref()),
+                &[u8],
+                DataType::BinaryView,
+                BinaryViewArray
+            );
+        }};
     }
 
     #[test]
@@ -910,15 +881,15 @@ mod tests {
     #[test]
     fn test_rpad_nulls() -> Result<()> {
         test_rpad_string!(None, Some(5), Some("??".to_string()), Ok(None));
-        test_rpad_string!(Some("hi".to_string()), None, Some("??".to_string()), Ok(None));
+        test_rpad_string!(
+            Some("hi".to_string()),
+            None,
+            Some("??".to_string()),
+            Ok(None)
+        );
         test_rpad_string!(Some("hi".to_string()), Some(5), None, Ok(None));
         test_rpad_binary!(None, Some(5), Some(vec![0x11, 0x22]), None);
-        test_rpad_binary!(
-            Some(vec![0xaa, 0xbb]),
-            None,
-            Some(vec![0x11, 0x22]),
-            None
-        );
+        test_rpad_binary!(Some(vec![0xaa, 0xbb]), None, Some(vec![0x11, 0x22]), None);
         test_rpad_binary!(Some(vec![0xaa, 0xbb]), Some(5), None, None);
         Ok(())
     }
@@ -1017,11 +988,7 @@ mod tests {
                 DataType::Int64,
                 DataType::BinaryView
             ])?,
-            vec![
-                DataType::LargeBinary,
-                DataType::Int32,
-                DataType::BinaryView
-            ]
+            vec![DataType::LargeBinary, DataType::Int32, DataType::BinaryView]
         );
         // Mixed types use the string form: binary input is cast to STRING.
         assert_eq!(
@@ -1078,8 +1045,7 @@ mod tests {
     fn test_rpad_return_field() -> Result<()> {
         let func = SparkRPad::new();
         // The result type follows `str`.
-        let binary_field: FieldRef =
-            Arc::new(Field::new("col", DataType::Binary, true));
+        let binary_field: FieldRef = Arc::new(Field::new("col", DataType::Binary, true));
         let out = func.return_field_from_args(ReturnFieldArgs {
             arg_fields: &[binary_field],
             scalar_arguments: &[None],
@@ -1087,8 +1053,7 @@ mod tests {
         assert_eq!(out.data_type(), &DataType::Binary);
         assert!(out.is_nullable());
         // Nullable when an argument is, not nullable otherwise.
-        let nullable_field: FieldRef =
-            Arc::new(Field::new("col", DataType::Utf8, true));
+        let nullable_field: FieldRef = Arc::new(Field::new("col", DataType::Utf8, true));
         let out = func.return_field_from_args(ReturnFieldArgs {
             arg_fields: &[nullable_field],
             scalar_arguments: &[None],
