@@ -126,7 +126,7 @@ pub mod expr_fn {
         locate,
         "Returns the 1-based position of the first occurrence of substr in str, or 0 if there is no match.",
         substr str pos
-        ));
+    ));
     export_functions!((
         luhn_check,
         "Returns whether the input string of digits is valid according to the Luhn algorithm.",

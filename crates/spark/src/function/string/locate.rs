@@ -10,13 +10,11 @@ use arrow::array::{
 use arrow::compute::kernels::cast::cast;
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type};
 use datafusion_common::config::ConfigOptions;
-use datafusion_common::{
-    Result, ScalarValue, exec_err, plan_datafusion_err, plan_err,
-};
+use datafusion_common::{Result, ScalarValue, exec_err, plan_datafusion_err, plan_err};
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
-    ColumnarValue, Documentation, Expr, ReturnFieldArgs, ScalarFunctionArgs,
-    ScalarUDF, ScalarUDFImpl, Signature, Volatility, lit,
+    ColumnarValue, Documentation, Expr, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature, Volatility, lit,
 };
 use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
@@ -150,11 +148,7 @@ impl ScalarUDFImpl for SparkLocate {
         // the result is nullable only through `substr` and `str`, never through
         // `pos` (a NULL `pos` returns 0, not NULL).
         let nullable = args.arg_fields.iter().take(2).any(|f| f.is_nullable());
-        Ok(Arc::new(Field::new(
-            self.name(),
-            DataType::Int32,
-            nullable,
-        )))
+        Ok(Arc::new(Field::new(self.name(), DataType::Int32, nullable)))
     }
 
     fn simplify(
@@ -228,18 +222,15 @@ fn spark_locate(args: &[ArrayRef]) -> Result<ArrayRef> {
     let hay = align(hay, &target)?;
     let pos = match args.get(2) {
         Some(pos) => Some(
-            pos.as_primitive_opt::<Int32Type>().ok_or_else(|| {
-                plan_datafusion_err!("locate pos must be Int32")
-            })?,
+            pos.as_primitive_opt::<Int32Type>()
+                .ok_or_else(|| plan_datafusion_err!("locate pos must be Int32"))?,
         ),
         None => None,
     };
     match target {
-        DataType::Utf8 => locate_typed(
-            substr.as_string::<i32>(),
-            hay.as_string::<i32>(),
-            pos,
-        ),
+        DataType::Utf8 => {
+            locate_typed(substr.as_string::<i32>(), hay.as_string::<i32>(), pos)
+        }
         DataType::LargeUtf8 => {
             locate_typed(substr.as_string::<i64>(), hay.as_string::<i64>(), pos)
         }
@@ -353,9 +344,7 @@ mod tests {
         let arg_fields = args
             .iter()
             .enumerate()
-            .map(|(i, a)| {
-                Arc::new(Field::new(format!("a{i}"), a.data_type(), true))
-            })
+            .map(|(i, a)| Arc::new(Field::new(format!("a{i}"), a.data_type(), true)))
             .collect();
         SparkLocate::new().invoke_with_args(ScalarFunctionArgs {
             args,
@@ -368,11 +357,9 @@ mod tests {
 
     fn invoke_int32_array(args: Vec<ColumnarValue>, number_rows: usize) -> Int32Array {
         match invoke(args, number_rows).unwrap() {
-            ColumnarValue::Array(a) => a
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .unwrap()
-                .clone(),
+            ColumnarValue::Array(a) => {
+                a.as_any().downcast_ref::<Int32Array>().unwrap().clone()
+            }
             ColumnarValue::Scalar(s) => panic!("expected array, got {s:?}"),
         }
     }
@@ -615,7 +602,11 @@ mod tests {
         // Only `pos` nullable: the result is NOT nullable.
         let out = func
             .return_field_from_args(ReturnFieldArgs {
-                arg_fields: &[field("substr", false), field("str", false), pos.clone()],
+                arg_fields: &[
+                    field("substr", false),
+                    field("str", false),
+                    Arc::clone(&pos),
+                ],
                 scalar_arguments: &[],
             })
             .unwrap();
@@ -624,7 +615,11 @@ mod tests {
         // `substr` nullable: the result is nullable.
         let out = func
             .return_field_from_args(ReturnFieldArgs {
-                arg_fields: &[field("substr", true), field("str", false), pos.clone()],
+                arg_fields: &[
+                    field("substr", true),
+                    field("str", false),
+                    Arc::clone(&pos),
+                ],
                 scalar_arguments: &[],
             })
             .unwrap();
