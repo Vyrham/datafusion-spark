@@ -122,16 +122,16 @@ pub mod expr_fn {
         "Returns true if str matches pattern (case sensitive).",
         str pattern
     ));
-        export_functions!((
-                lpad,
-            "Returns str left-padded with pad to a length of len.",
-            str len pad
-        ));
     export_functions!((
-            luhn_check,
+        lpad,
+        "Returns str left-padded with pad to a length of len.",
+        str len pad
+    ));
+    export_functions!((
+        luhn_check,
         "Returns whether the input string of digits is valid according to the Luhn algorithm.",
         arg1
-        ));
+    ));
     export_functions!((
         format_string,
         "Returns a formatted string from printf-style format strings.",

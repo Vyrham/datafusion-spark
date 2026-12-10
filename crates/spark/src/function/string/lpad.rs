@@ -7,11 +7,11 @@ use std::sync::Arc;
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use arrow::array::{
     Array, ArrayAccessor, ArrayBuilder, ArrayRef, AsArray, BinaryViewBuilder,
-    GenericBinaryBuilder, Int32Array, OffsetSizeTrait,
+    GenericBinaryBuilder, Int32Array, Int64Array, OffsetSizeTrait,
 };
 use arrow::datatypes::{DataType, FieldRef};
-use datafusion_common::cast::as_int32_array;
-use datafusion_common::{Result, exec_err, plan_err};
+use datafusion_common::cast::{as_int32_array, as_int64_array};
+use datafusion_common::{Result, ScalarValue, exec_err, plan_err};
 use datafusion_expr::{
     ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
     Signature, Volatility,
@@ -139,12 +139,8 @@ fn coerce_len(dt: &DataType) -> Result<DataType> {
     match dt {
         DataType::Null => Ok(DataType::Int32),
         DataType::Dictionary(_, value) => coerce_len(value),
-        t if t.is_integer() || t.is_floating() || t.is_decimal() => {
-            Ok(DataType::Int32)
-        }
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
-            Ok(DataType::Int32)
-        }
+        t if t.is_integer() || t.is_floating() || t.is_decimal() => Ok(DataType::Int32),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Ok(DataType::Int32),
         other => plan_err!(
             "Unsupported Data Type: Spark `lpad` function expects an INT `len` \
              argument, got {other}"
@@ -205,7 +201,7 @@ impl ScalarUDFImpl for SparkLPad {
         // `pad` or `pad` is also binary. Every other combination uses the
         // string form, with binary arguments cast to strings.
         let binary_form =
-            str_kind == Kind::Binary && pad_kind.map_or(true, |k| k == Kind::Binary);
+            str_kind == Kind::Binary && pad_kind.is_none_or(|k| k == Kind::Binary);
         let str_target = if binary_form {
             match pad_type {
                 Some(ref p) => unify_binary(&str_type, p),
@@ -231,9 +227,7 @@ impl ScalarUDFImpl for SparkLPad {
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
-        datafusion_common::internal_err!(
-            "return_field_from_args should be used instead"
-        )
+        datafusion_common::internal_err!("return_field_from_args should be used instead")
     }
 
     fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
@@ -271,7 +265,7 @@ impl ScalarUDFImpl for SparkLPad {
         let binary_form = arg_values[0].data_type().is_binary()
             && arg_values
                 .get(2)
-                .map_or(true, |pad| pad.data_type().is_binary());
+                .is_none_or(|pad| pad.data_type().is_binary());
         if binary_form {
             // The binary kernel reads `len` as INT.
             arg_values[1] = arg_values[1].cast_to(&DataType::Int32, None)?;
@@ -309,12 +303,32 @@ impl ScalarUDFImpl for SparkLPad {
         // for an empty fill, which is Spark's string semantics; only the binary
         // form needs a kernel of its own.
         arg_values[1] = arg_values[1].cast_to(&DataType::Int64, None)?;
+        // DataFusion's `lpad` kernel sizes its output from the raw lengths
+        // before clamping them, so a negative array length overflows its
+        // capacity (`len as usize`); clamp negatives to 0 first. Spark
+        // returns an empty string for those rows anyway.
+        arg_values[1] = match &arg_values[1] {
+            ColumnarValue::Scalar(ScalarValue::Int64(Some(len))) => {
+                ColumnarValue::Scalar(ScalarValue::Int64(Some((*len).max(0))))
+            }
+            ColumnarValue::Array(array) => {
+                let len_array = as_int64_array(array)?;
+                let clamped: Int64Array =
+                    len_array.iter().map(|v| v.map(|len| len.max(0))).collect();
+                ColumnarValue::Array(Arc::new(clamped))
+            }
+            other => other.clone(),
+        };
         arg_fields[1] = Arc::new(
             arg_fields[1]
                 .as_ref()
                 .clone()
                 .with_data_type(DataType::Int64),
         );
+        // DataFusion's `lpad` kernel always builds a `Utf8` (or `LargeUtf8`)
+        // array, even for `Utf8View` input, so cast the result back to the
+        // type the planner chose for the first argument.
+        let return_type = return_field.data_type().clone();
         let func_args = ScalarFunctionArgs {
             args: arg_values,
             arg_fields,
@@ -322,7 +336,12 @@ impl ScalarUDFImpl for SparkLPad {
             return_field,
             config_options,
         };
-        LPadFunc::new().invoke_with_args(func_args)
+        let result = LPadFunc::new().invoke_with_args(func_args)?;
+        if result.data_type() == return_type {
+            Ok(result)
+        } else {
+            result.cast_to(&return_type, None)
+        }
     }
 }
 
@@ -368,19 +387,19 @@ fn spark_binary_lpad(args: &[ArrayRef]) -> Result<ArrayRef> {
         DataType::Binary => binary_lpad_generic(
             &args[0].as_binary::<i32>(),
             len_array,
-            args.get(2).map(|a| a.as_binary::<i32>()),
+            args.get(2).map(|a| a.as_binary::<i32>()).as_ref(),
             GenericBinaryBuilder::<i32>::new(),
         ),
         DataType::LargeBinary => binary_lpad_generic(
             &args[0].as_binary::<i64>(),
             len_array,
-            args.get(2).map(|a| a.as_binary::<i64>()),
+            args.get(2).map(|a| a.as_binary::<i64>()).as_ref(),
             GenericBinaryBuilder::<i64>::new(),
         ),
         DataType::BinaryView => binary_lpad_generic(
             &args[0].as_binary_view(),
             len_array,
-            args.get(2).map(|a| a.as_binary_view()),
+            args.get(2).map(|a| a.as_binary_view()).as_ref(),
             BinaryViewBuilder::new(),
         ),
         other => exec_err!(
@@ -520,7 +539,11 @@ mod tests {
         );
         assert_eq!(
             c(&[DataType::LargeBinary, DataType::Int32, DataType::Binary]),
-            vec![DataType::LargeBinary, DataType::Int32, DataType::LargeBinary]
+            vec![
+                DataType::LargeBinary,
+                DataType::Int32,
+                DataType::LargeBinary
+            ]
         );
         assert_eq!(
             c(&[DataType::Int64, DataType::Int32]),
@@ -531,20 +554,22 @@ mod tests {
             vec![DataType::Utf8, DataType::Int32]
         );
         assert!(f.coerce_types(&[DataType::Utf8]).is_err());
-        assert!(f
-            .coerce_types(&[
+        assert!(
+            f.coerce_types(&[
                 DataType::Utf8,
                 DataType::Int32,
                 DataType::Utf8,
                 DataType::Utf8
             ])
-            .is_err());
-        assert!(f
-            .coerce_types(&[
+            .is_err()
+        );
+        assert!(
+            f.coerce_types(&[
                 DataType::List(Arc::new(Field::new("i", DataType::Int32, true))),
                 DataType::Int32
             ])
-            .is_err());
+            .is_err()
+        );
     }
 
     #[test]
@@ -581,23 +606,15 @@ mod tests {
             ("", 7, Some("?????"), "???????"),
             ("数据砖头", 3, Some("????"), "数据砖"),
             ("数据砖头", 6, Some("孙行者"), "孙行数据砖头"),
-            (
-                "数据砖头",
-                12,
-                Some("孙行者"),
-                "孙行者孙行者孙行数据砖头",
-            ),
+            ("数据砖头", 12, Some("孙行者"), "孙行者孙行者孙行数据砖头"),
             ("数据砖头", -10, Some(""), ""),
             // `e` + combining acute accent counts as two characters.
             ("e\u{301}", 3, Some("x"), "xe\u{301}"),
         ];
-        let str_values: Vec<Option<&str>> =
-            cases.iter().map(|c| Some(c.0)).collect();
+        let str_values: Vec<Option<&str>> = cases.iter().map(|c| Some(c.0)).collect();
         let len_values: Vec<i32> = cases.iter().map(|c| c.1).collect();
-        let pad_values: Vec<Option<&str>> =
-            cases.iter().map(|c| c.2).collect();
-        let expected: Vec<Option<&str>> =
-            cases.iter().map(|c| Some(c.3)).collect();
+        let pad_values: Vec<Option<&str>> = cases.iter().map(|c| c.2).collect();
+        let expected: Vec<Option<&str>> = cases.iter().map(|c| Some(c.3)).collect();
         let result = invoke_coerced(
             vec![
                 ColumnarValue::Array(Arc::new(StringArray::from(str_values))),
@@ -607,10 +624,7 @@ mod tests {
             11,
         )?
         .into_array(11)?;
-        let result = result
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
+        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
         assert_eq!(result, &StringArray::from(expected));
         // The two-argument form pads with a single space by default.
         let result = invoke_coerced(
@@ -624,14 +638,8 @@ mod tests {
             2,
         )?
         .into_array(2)?;
-        let result = result
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-        assert_eq!(
-            result,
-            &StringArray::from(vec![Some("   hi"), Some("he")])
-        );
+        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(result, &StringArray::from(vec![Some("   hi"), Some("he")]));
         Ok(())
     }
 
@@ -652,35 +660,22 @@ mod tests {
             2,
         )?
         .into_array(2)?;
-        let result = result
-            .as_any()
-            .downcast_ref::<StringViewArray>()
-            .unwrap();
+        let result = result.as_any().downcast_ref::<StringViewArray>().unwrap();
         assert_eq!(
             result,
             &StringViewArray::from(vec![Some("???hi"), Some("孙行数据砖头")])
         );
         let result = invoke_coerced(
             vec![
-                ColumnarValue::Array(Arc::new(LargeStringArray::from(vec![
-                    Some("hi")
-                ]))),
+                ColumnarValue::Array(Arc::new(LargeStringArray::from(vec![Some("hi")]))),
                 ColumnarValue::Array(Arc::new(Int32Array::from(vec![5]))),
-                ColumnarValue::Array(Arc::new(LargeStringArray::from(vec![
-                    Some("??")
-                ]))),
+                ColumnarValue::Array(Arc::new(LargeStringArray::from(vec![Some("??")]))),
             ],
             1,
         )?
         .into_array(1)?;
-        let result = result
-            .as_any()
-            .downcast_ref::<LargeStringArray>()
-            .unwrap();
-        assert_eq!(
-            result,
-            &LargeStringArray::from(vec![Some("???hi")])
-        );
+        let result = result.as_any().downcast_ref::<LargeStringArray>().unwrap();
+        assert_eq!(result, &LargeStringArray::from(vec![Some("???hi")]));
         Ok(())
     }
 
@@ -703,10 +698,7 @@ mod tests {
             3,
         )?
         .into_array(3)?;
-        let result = result
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
+        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
         assert_eq!(
             result,
             &StringArray::from(vec![None::<&str>, None, Some("???hi")])
@@ -720,52 +712,73 @@ mod tests {
             ],
             1,
         )?;
-        assert_eq!(
-            result,
-            ColumnarValue::Scalar(ScalarValue::Utf8(None))
-        );
+        let result = result.into_array(1)?;
+        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(result, &StringArray::from(vec![None::<&str>]));
         Ok(())
     }
 
     #[test]
     fn test_lpad_binary() -> Result<()> {
-        let cases: Vec<(Vec<u8>, i32, Option<Vec<u8>>, Vec<u8>)> = vec![
-            (vec![0xaa, 0xbb], 5, None, vec![0, 0, 0, 0xaa, 0xbb]),
-            (vec![0xaa, 0xbb], 5, Some(vec![0x11, 0x22]), vec![
-                0x11, 0x22, 0x11, 0xaa, 0xbb,
-            ]),
-            (vec![0xaa, 0xbb, 0xcc], 2, None, vec![0xaa, 0xbb]),
-            (vec![0xaa], 6, Some(vec![0x1f, 0x2e]), vec![
-                0x1f, 0x2e, 0x1f, 0x2e, 0x1f, 0xaa,
-            ]),
-            (vec![0xaa, 0xbb, 0xcc], 6, Some(vec![]), vec![0xaa, 0xbb, 0xcc]),
-            (vec![0xaa, 0xbb], 0, None, vec![]),
-            (vec![0xaa, 0xbb], 1, Some(vec![]), vec![0xaa]),
+        // The three-argument form, with an explicit pad. A NULL pad is not
+        // tested here: `lpad` is null-intolerant, so a NULL pad returns
+        // NULL (see `test_lpad_binary_null_intolerant`); the two-argument
+        // form below is what pads with the zero byte.
+        let cases = [
+            (
+                vec![0xaa, 0xbb],
+                5,
+                vec![0x11, 0x22],
+                vec![0x11, 0x22, 0x11, 0xaa, 0xbb],
+            ),
+            (
+                vec![0xaa],
+                6,
+                vec![0x1f, 0x2e],
+                vec![0x1f, 0x2e, 0x1f, 0x2e, 0x1f, 0xaa],
+            ),
+            (vec![0xaa, 0xbb, 0xcc], 6, vec![], vec![0xaa, 0xbb, 0xcc]),
+            (vec![0xaa, 0xbb], 1, vec![], vec![0xaa]),
         ];
         let str_values: Vec<Option<&[u8]>> =
             cases.iter().map(|c| Some(c.0.as_slice())).collect();
         let len_values: Vec<i32> = cases.iter().map(|c| c.1).collect();
-        let pad_values: Vec<Option<&[u8]>> = cases
-            .iter()
-            .map(|c| c.2.as_ref().map(|p| p.as_slice()))
-            .collect();
-        let expected: Vec<Option<&[u8]>> = cases
-            .iter()
-            .map(|c| Some(c.3.as_slice()))
-            .collect();
+        let pad_values: Vec<Option<&[u8]>> =
+            cases.iter().map(|c| Some(c.2.as_slice())).collect();
+        let expected: Vec<Option<&[u8]>> =
+            cases.iter().map(|c| Some(c.3.as_slice())).collect();
         let result = invoke_coerced(
             vec![
                 ColumnarValue::Array(Arc::new(BinaryArray::from(str_values))),
                 ColumnarValue::Array(Arc::new(Int32Array::from(len_values))),
                 ColumnarValue::Array(Arc::new(BinaryArray::from(pad_values))),
             ],
-            7,
+            4,
         )?
-        .into_array(7)?;
-        let result = result
-            .as_any()
-            .downcast_ref::<BinaryArray>()
-            .unwrap();
+        .into_array(4)?;
+        let result = result.as_any().downcast_ref::<BinaryArray>().unwrap();
+        assert_eq!(result, &BinaryArray::from(expected));
+
+        // The two-argument form pads with the zero byte by default.
+        let cases = [
+            (vec![0xaa, 0xbb], 5, vec![0, 0, 0, 0xaa, 0xbb]),
+            (vec![0xaa, 0xbb, 0xcc], 2, vec![0xaa, 0xbb]),
+            (vec![0xaa, 0xbb], 0, vec![]),
+        ];
+        let str_values: Vec<Option<&[u8]>> =
+            cases.iter().map(|c| Some(c.0.as_slice())).collect();
+        let len_values: Vec<i32> = cases.iter().map(|c| c.1).collect();
+        let expected: Vec<Option<&[u8]>> =
+            cases.iter().map(|c| Some(c.2.as_slice())).collect();
+        let result = invoke_coerced(
+            vec![
+                ColumnarValue::Array(Arc::new(BinaryArray::from(str_values))),
+                ColumnarValue::Array(Arc::new(Int32Array::from(len_values))),
+            ],
+            3,
+        )?
+        .into_array(3)?;
+        let result = result.as_any().downcast_ref::<BinaryArray>().unwrap();
         assert_eq!(result, &BinaryArray::from(expected));
         Ok(())
     }
@@ -774,9 +787,9 @@ mod tests {
     fn test_lpad_binary_negative_length_errors() {
         let result = invoke_coerced(
             vec![
-                ColumnarValue::Array(Arc::new(BinaryArray::from(vec![
-                    Some(&[0xaa, 0xbb][..]),
-                ]))),
+                ColumnarValue::Array(Arc::new(BinaryArray::from(vec![Some(
+                    &[0xaa, 0xbb][..],
+                )]))),
                 ColumnarValue::Array(Arc::new(Int32Array::from(vec![-5]))),
             ],
             1,
@@ -806,14 +819,8 @@ mod tests {
             2,
         )?
         .into_array(2)?;
-        let result = result
-            .as_any()
-            .downcast_ref::<BinaryArray>()
-            .unwrap();
-        assert_eq!(
-            result,
-            &BinaryArray::from(vec![None::<&[u8]>, None])
-        );
+        let result = result.as_any().downcast_ref::<BinaryArray>().unwrap();
+        assert_eq!(result, &BinaryArray::from(vec![None::<&[u8]>, None]));
         Ok(())
     }
 
@@ -829,10 +836,9 @@ mod tests {
             ],
             1,
         )?;
-        assert_eq!(
-            result,
-            ColumnarValue::Scalar(ScalarValue::Utf8(Some("abcaW".to_string())))
-        );
+        let result = result.into_array(1)?;
+        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(result, &StringArray::from(vec![Some("abcaW")]));
         let result = invoke_coerced(
             vec![
                 ColumnarValue::Scalar(ScalarValue::Utf8(Some("abc".to_string()))),
@@ -841,10 +847,9 @@ mod tests {
             ],
             1,
         )?;
-        assert_eq!(
-            result,
-            ColumnarValue::Scalar(ScalarValue::Utf8(Some("WWabc".to_string())))
-        );
+        let result = result.into_array(1)?;
+        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(result, &StringArray::from(vec![Some("WWabc")]));
         Ok(())
     }
 }
