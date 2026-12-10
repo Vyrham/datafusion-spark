@@ -60,6 +60,9 @@ DROP TABLE raise_null;
 
 # Laziness: only the row that takes the branch raises; the others return normally.
 # `if` rewrites to CASE, and the CASE only evaluates the branch it takes.
+# `skipif evaluate`: `if` has no `invoke_with_args` yet, so it cannot run in
+# evaluate mode until https://github.com/apache/datafusion-spark/issues/305 is fixed.
+skipif evaluate
 query I
 SELECT if(v > 5, raise_error('too big'), v + 1) AS r FROM (VALUES (1), (2)) AS t(v) ORDER BY v;
 ----
