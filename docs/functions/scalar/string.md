@@ -406,7 +406,7 @@ position(substr, str[, pos])
 - position
 
 ## `luhn_check`
-```sql
+
 Returns true if the string is a number that passes the Luhn checksum, as used for credit card numbers. DataFusion has no built-in `luhn_check`. The string must contain only the digits 0-9: spaces, letters or any other character make the result false, and so does an empty string. Numeric input is cast to a string first. Returns NULL if the input is NULL.
 
 ```sql
