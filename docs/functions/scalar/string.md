@@ -374,7 +374,7 @@ lpad(str, len[, pad])
 ### Arguments
 
 - **str**: String or binary expression to pad. Other atomic values are cast to a string first. NULL returns NULL.
-- **len**: Integer target length, in characters for strings and in bytes for binary input. A value of 0 or less returns an empty string input; for binary input a negative value is an error. NULL returns NULL.
+- **len**: Integer target length, in characters for strings and in bytes for binary input. A value of 0 or less returns an empty string for string input; for binary input a negative value is an error. NULL returns NULL.
 - **pad**: Optional string or binary expression to pad with, repeated and cut short as needed. Defaults to a single space for strings and to the zero byte for binary input. An empty pad never pads. NULL returns NULL.
 
 ### Example
