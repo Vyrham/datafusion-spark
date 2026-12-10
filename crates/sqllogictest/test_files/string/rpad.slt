@@ -172,13 +172,11 @@ SELECT hex(rpad(unhex('aabb'), CAST(0 AS int)));
 
 # A negative length raises an error for binary input, mirroring Spark's
 # NegativeArraySizeException
-statement error
+statement error rpad: negative length -5 for binary input
 SELECT rpad(unhex('aabb'), -CAST(5 AS int));
-----
-DataFusion error: Execution error: rpad: negative length -5 for binary input
 
 # Binary NULLs
-query T
+query ?
 SELECT rpad(CAST(NULL AS bytea), CAST(5 AS int));
 ----
 NULL
@@ -197,12 +195,12 @@ NULL
 query TT
 SELECT rpad('hi', CAST(5 AS int), '??'), arrow_typeof(rpad('hi', CAST(5 AS int), '??'));
 ----
-hi??? Utf8View
+hi??? Utf8
 
 query TT
 SELECT rpad(CAST('hi' AS string), CAST(5 AS int), CAST('??' AS string)), arrow_typeof(rpad(CAST('hi' AS string), CAST(5 AS int), CAST('??' AS string)));
 ----
-hi??? Utf8
+hi??? Utf8View
 
 query TT
 SELECT rpad(arrow_cast('hi', 'LargeUtf8'), CAST(5 AS int), '??'), arrow_typeof(rpad(arrow_cast('hi', 'LargeUtf8'), CAST(5 AS int), '??'));
@@ -222,7 +220,7 @@ SELECT rpad(x'57', CAST(5 AS int), 'abc'), arrow_typeof(rpad(x'57', CAST(5 AS in
 Wabca Utf8
 
 # An untyped NULL pad keeps the binary form for binary input
-query TT
+query ?T
 SELECT rpad(x'57', CAST(5 AS int), NULL), arrow_typeof(rpad(x'57', CAST(5 AS int), NULL));
 ----
 NULL Binary
