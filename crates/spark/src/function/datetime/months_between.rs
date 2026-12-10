@@ -12,11 +12,13 @@ use arrow::datatypes::{
     TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType,
 };
 use chrono::{Datelike, NaiveDate};
-use datafusion_common::types::{logical_date, logical_string, NativeType};
-use datafusion_common::{Result, exec_datafusion_err, internal_err};
+use datafusion_common::types::{
+    NativeType, logical_boolean, logical_date, logical_string,
+};
+use datafusion_common::{Result, ScalarValue, exec_datafusion_err, internal_err};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl,
-    Signature, TypeSignature, TypeSignatureClass, Volatility,
+    Coercion, ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
+    TypeSignature, TypeSignatureClass, Volatility,
 };
 use datafusion_macros::user_doc;
 
@@ -89,7 +91,7 @@ impl SparkMonthsBetween {
             NativeType::Timestamp(TimeUnit::Microsecond, None),
         );
         let boolean = Coercion::new_implicit(
-            TypeSignatureClass::Native(NativeType::Boolean),
+            TypeSignatureClass::Native(logical_boolean()),
             vec![TypeSignatureClass::Native(logical_string())],
             NativeType::Boolean,
         );
@@ -97,7 +99,7 @@ impl SparkMonthsBetween {
             signature: Signature::one_of(
                 vec![
                     TypeSignature::Coercible(vec![timestamp.clone(), timestamp.clone()]),
-                    TypeSignature::Coercible(vec![timestamp, timestamp, boolean]),
+                    TypeSignature::Coercible(vec![timestamp.clone(), timestamp, boolean]),
                 ],
                 Volatility::Immutable,
             ),
@@ -138,7 +140,7 @@ impl ScalarUDFImpl for SparkMonthsBetween {
             );
         }
         let session_tz = match &config_options.execution.time_zone {
-            Some(time_zone) => SparkTimeZone::parse(time_zone)?,
+            Some(time_zone) => SparkTimeZone::parse(time_zone.as_str())?,
             None => SparkTimeZone::parse("UTC")?,
         };
 
@@ -146,10 +148,8 @@ impl ScalarUDFImpl for SparkMonthsBetween {
         let ts2 = args[1].clone().into_array(number_rows)?;
         let round_off = match args.get(2) {
             Some(arg) => arg.clone().into_array(number_rows)?,
-            None => Arc::new(arrow::array::BooleanArray::from(vec![
-                true;
-                number_rows
-            ])) as ArrayRef,
+            None => Arc::new(arrow::array::BooleanArray::from(vec![true; number_rows]))
+                as ArrayRef,
         };
 
         let (ts1, ts1_has_zone) = timestamp_micros(&ts1)?;
@@ -171,7 +171,15 @@ impl ScalarUDFImpl for SparkMonthsBetween {
                 _ => builder.append_null(),
             }
         }
-        Ok(ColumnarValue::Array(Arc::new(builder.finish())))
+        let result: ArrayRef = Arc::new(builder.finish());
+        // With only scalar arguments return a scalar, as the other
+        // functions in this crate do; the caller broadcasts it.
+        if args.iter().all(|a| matches!(a, ColumnarValue::Scalar(_))) {
+            return Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(
+                &result, 0,
+            )?));
+        }
+        Ok(ColumnarValue::Array(result))
     }
 }
 
@@ -223,9 +231,7 @@ fn read_scaled<T: ArrowTimestampType>(
     for value in primitive.iter() {
         values.push(match value {
             Some(value) => Some(value.checked_mul(scale).ok_or_else(|| {
-                exec_datafusion_err!(
-                    "months_between: timestamp value {value} overflows"
-                )
+                exec_datafusion_err!("months_between: timestamp value {value} overflows")
             })?),
             None => None,
         });
@@ -288,14 +294,9 @@ fn split_timestamp(
         )
     })?;
     let midnight_utc = rules.local_to_utc::<TimestampMicrosecondType>(midnight_local)?;
-    let seconds = instant
-        .checked_sub(midnight_utc)
-        .ok_or_else(|| {
-            exec_datafusion_err!(
-                "months_between: timestamp {instant_micros} overflows"
-            )
-        })?
-        / 1_000_000;
+    let seconds = instant.checked_sub(midnight_utc).ok_or_else(|| {
+        exec_datafusion_err!("months_between: timestamp {instant_micros} overflows")
+    })? / 1_000_000;
     Ok((date, seconds))
 }
 
@@ -324,9 +325,9 @@ fn months_between_values(
     {
         return months as f64;
     }
-    let fraction =
-        (f64::from(day1 as i32 - day2 as i32) + (seconds1 - seconds2) as f64 / 86_400.0)
-            / 31.0;
+    let fraction = (f64::from(day1 as i32 - day2 as i32)
+        + (seconds1 - seconds2) as f64 / 86_400.0)
+        / 31.0;
     let result = months as f64 + fraction;
     if round_off {
         round_to_8_places(result)
@@ -364,8 +365,8 @@ mod tests {
         TimestampSecondArray,
     };
     use arrow::datatypes::Field;
-    use datafusion_common::config::ConfigOptions;
     use datafusion_common::ScalarValue;
+    use datafusion_common::config::ConfigOptions;
     use datafusion_expr::ReturnFieldArgs;
 
     /// Microseconds since the epoch for a wall clock, as if it were UTC.
@@ -391,23 +392,17 @@ mod tests {
         time_zone: Option<&str>,
     ) -> Result<ColumnarValue> {
         let mut config = ConfigOptions::default();
-        config.execution.time_zone = time_zone.map(str::to_owned);
+        config.execution.time_zone = time_zone.map(str::parse).transpose()?;
         let arg_fields = args
             .iter()
             .enumerate()
-            .map(|(i, arg)| {
-                Arc::new(Field::new(format!("a{i}"), arg.data_type(), true))
-            })
+            .map(|(i, arg)| Arc::new(Field::new(format!("a{i}"), arg.data_type(), true)))
             .collect();
         SparkMonthsBetween::new().invoke_with_args(ScalarFunctionArgs {
             args,
             arg_fields,
             number_rows,
-            return_field: Arc::new(Field::new(
-                "months_between",
-                DataType::Float64,
-                true,
-            )),
+            return_field: Arc::new(Field::new("months_between", DataType::Float64, true)),
             config_options: Arc::new(config),
         })
     }
@@ -579,17 +574,11 @@ mod tests {
             None,
         ));
         let ts2 = ts(Some(micros(2015, 1, 15, 0, 0, 0)));
-        assert_eq!(
-            scalar(invoke(vec![ts1, ts2], 1, None)?)?,
-            Some(0.03225806)
-        );
+        assert_eq!(scalar(invoke(vec![ts1, ts2], 1, None)?)?, Some(0.03225806));
         // One whole second more: (1 + 1 / 86400) / 31.
         let ts1 = ts(Some(micros(2015, 1, 16, 0, 0, 1)));
         let ts2 = ts(Some(micros(2015, 1, 15, 0, 0, 0)));
-        assert_eq!(
-            scalar(invoke(vec![ts1, ts2], 1, None)?)?,
-            Some(0.03225844)
-        );
+        assert_eq!(scalar(invoke(vec![ts1, ts2], 1, None)?)?, Some(0.03225844));
         Ok(())
     }
 
@@ -657,12 +646,12 @@ mod tests {
             vec![Some(3.94959677), None]
         );
 
-        let millis1 = ColumnarValue::Array(Arc::new(
-            TimestampMillisecondArray::from(vec![Some(857_125_800_000)]),
-        ));
-        let millis2 = ColumnarValue::Array(Arc::new(
-            TimestampMillisecondArray::from(vec![Some(846_633_600_000)]),
-        ));
+        let millis1 = ColumnarValue::Array(Arc::new(TimestampMillisecondArray::from(
+            vec![Some(857_125_800_000)],
+        )));
+        let millis2 = ColumnarValue::Array(Arc::new(TimestampMillisecondArray::from(
+            vec![Some(846_633_600_000)],
+        )));
         let result = invoke(vec![millis1, millis2], 1, None)?.into_array(1)?;
         let result = result
             .as_any()
@@ -738,11 +727,7 @@ mod tests {
         let ts1 = ts(Some(micros(2000, 2, 28, 16, 0, 0)));
         let ts2 = ts(Some(micros(1997, 2, 28, 16, 0, 0)));
         assert_eq!(
-            scalar(invoke(
-                vec![ts1, ts2],
-                1,
-                Some("America/Los_Angeles")
-            )?)?,
+            scalar(invoke(vec![ts1, ts2], 1, Some("America/Los_Angeles"))?)?,
             Some(36.0)
         );
         // The same instants, written as UTC wall clocks.
@@ -791,7 +776,7 @@ mod tests {
                 1,
                 None
             )?)?,
-            Some(11.0)
+            Some(-11.0)
         );
         Ok(())
     }

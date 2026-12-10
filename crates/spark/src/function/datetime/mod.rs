@@ -155,10 +155,10 @@ pub mod expr_fn {
         "Returns the three-letter abbreviated month name from a date or timestamp.",
         arg1
     ));
-        export_functions!((
-                    months_between,
-                    "Returns the number of months from `timestamp2` to `timestamp1` as a DOUBLE.",
-            timestamp1 timestamp2 roundOff
+    export_functions!((
+        months_between,
+        "Returns the number of months from `timestamp2` to `timestamp1` as a DOUBLE.",
+        timestamp1 timestamp2 round_off
     ));
     // TODO: add once ANSI support is added:
     // "When both of the input parameters are not NULL and day_of_week is an invalid input, the function throws SparkIllegalArgumentException if spark.sql.ansi.enabled is set to true, otherwise NULL."
@@ -259,7 +259,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         make_time(),
         minute(),
         monthname(),
-                months_between(),
+        months_between(),
         next_day(),
         second(),
         time_trunc(),
