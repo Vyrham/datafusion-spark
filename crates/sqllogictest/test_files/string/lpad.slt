@@ -131,9 +131,15 @@ SELECT lpad(x'57', 5, 'abc');
 ----
 abcaW
 
-# The result type follows the first argument's string layout.
+# The result type follows the first argument's string layout. A string
+# literal is `Utf8`, not `Utf8View`.
 query TT
 SELECT lpad('hi', 5, '??'), arrow_typeof(lpad('hi', 5, '??'));
+----
+???hi Utf8
+
+query TT
+SELECT lpad(arrow_cast('hi', 'Utf8View'), 5, '??'), arrow_typeof(lpad(arrow_cast('hi', 'Utf8View'), 5, '??'));
 ----
 ???hi Utf8View
 
