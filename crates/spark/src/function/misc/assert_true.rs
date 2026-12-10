@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::misc::raise_error::{SparkRaiseError, user_raised_exception_error};
-use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, NullArray};
+use arrow::array::{Array, AsArray, NullArray};
 use arrow::datatypes::{DataType, Field, FieldRef};
 use datafusion_common::cast::as_boolean_array;
 use datafusion_common::config::ConfigOptions;
@@ -15,7 +15,7 @@ use datafusion_expr::expr::ScalarFunction;
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
     ColumnarValue, Documentation, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
-    Signature, TypeSignature, Volatility, lit, when,
+    Signature, Volatility, lit, when,
 };
 use datafusion_macros::user_doc;
 
@@ -72,15 +72,12 @@ impl Default for SparkAssertTrue {
 impl SparkAssertTrue {
     pub fn new() -> Self {
         Self {
-            // The declared shape; the actual coercion is done by
-            // `coerce_types` below, which dispatches on arity.
-            signature: Signature::one_of(
-                vec![
-                    TypeSignature::Exact(vec![DataType::Boolean]),
-                    TypeSignature::Exact(vec![DataType::Boolean, DataType::Utf8]),
-                ],
-                Volatility::Volatile,
-            ),
+            // `user_defined`: the actual coercion is done by `coerce_types`
+            // below, which reports Spark's `DATATYPE_MISMATCH` errors. With
+            // `Exact` signatures DataFusion coerces against the signature
+            // itself and never calls `coerce_types`, so a wrong-typed argument
+            // fails with DataFusion's generic coercion error instead.
+            signature: Signature::user_defined(Volatility::Volatile),
             // `assert_true(expr)`: the condition is BOOLEAN.
             input_types_1: SparkInputTypes::new(
                 vec![SparkInputType::Boolean],
@@ -151,10 +148,9 @@ impl ScalarUDFImpl for SparkAssertTrue {
         // here is value-based — `'false' is not true!` or `'NULL' is not true!` —
         // because the expression text is not available at execution time; the
         // `simplify` rewrite is the path that renders the expression.
-        let cond = args
-            .args
-            .first()
-            .ok_or_else(|| internal_err!("assert_true expects 1 or 2 arguments"))?;
+        let Some(cond) = args.args.first() else {
+            return internal_err!("assert_true expects 1 or 2 arguments");
+        };
         let message = args.args.get(1);
         match cond {
             ColumnarValue::Scalar(scalar) => {
@@ -163,7 +159,9 @@ impl ScalarUDFImpl for SparkAssertTrue {
                     return Ok(ColumnarValue::Scalar(ScalarValue::Null));
                 }
                 let default = match scalar {
-                    ScalarValue::Boolean(None) | ScalarValue::Null => "'NULL' is not true!",
+                    ScalarValue::Boolean(None) | ScalarValue::Null => {
+                        "'NULL' is not true!"
+                    }
                     _ => "'false' is not true!",
                 };
                 Err(user_raised_exception_error(&message_text(
@@ -218,7 +216,7 @@ impl ScalarUDFImpl for SparkAssertTrue {
             }
         };
         let raise = Expr::ScalarFunction(ScalarFunction::new_udf(
-            ScalarUDF::from(SparkRaiseError::new()),
+            Arc::new(ScalarUDF::from(SparkRaiseError::new())),
             vec![message],
         ));
         let case_expr = when(cond, lit(ScalarValue::Null)).otherwise(raise)?;
@@ -232,6 +230,9 @@ impl ScalarUDFImpl for SparkAssertTrue {
 fn default_message(cond: &Expr) -> Expr {
     let rendered = match cond {
         Expr::BinaryExpr(_) | Expr::Not(_) => format!("({cond})"),
+        // Render a literal from its value (`false`, `NULL`): `Expr`'s display
+        // writes `Boolean(false)` for a boolean literal.
+        Expr::Literal(scalar, _) => format!("{scalar}"),
         _ => format!("{cond}"),
     };
     Expr::Literal(
@@ -282,7 +283,7 @@ fn message_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{BooleanArray, StringArray};
+    use arrow::array::{ArrayRef, BooleanArray, StringArray};
     use datafusion_common::config::ConfigOptions;
     use datafusion_common::{DFSchema, ScalarValue};
     use datafusion_expr::{col, lit};
@@ -336,8 +337,8 @@ mod tests {
     #[test]
     fn test_simplify_rewrites_to_if_with_raise_error() -> Result<()> {
         // One argument: the default message is built from the condition.
-        let result = SparkAssertTrue::new()
-            .simplify(vec![lit(false)], &simplify_context())?;
+        let result =
+            SparkAssertTrue::new().simplify(vec![lit(false)], &simplify_context())?;
         let ExprSimplifyResult::Simplified(expr) = result else {
             panic!("expected a rewrite");
         };
@@ -354,10 +355,8 @@ mod tests {
         );
 
         // A binary condition is parenthesised, like Spark's `toPrettySQL`.
-        let result = SparkAssertTrue::new().simplify(
-            vec![col("a").lt_eq(col("b"))],
-            &simplify_context(),
-        )?;
+        let result = SparkAssertTrue::new()
+            .simplify(vec![col("a").lt_eq(col("b"))], &simplify_context())?;
         let ExprSimplifyResult::Simplified(expr) = result else {
             panic!("expected a rewrite");
         };
@@ -393,7 +392,7 @@ mod tests {
             vec![ColumnarValue::Scalar(ScalarValue::Boolean(Some(true)))],
             1,
         )?;
-        assert_eq!(result, ColumnarValue::Scalar(ScalarValue::Null));
+        assert!(matches!(result, ColumnarValue::Scalar(ScalarValue::Null)));
         Ok(())
     }
 
@@ -404,7 +403,8 @@ mod tests {
             1,
         ));
         assert!(
-            message.contains("[USER_RAISED_EXCEPTION] 'false' is not true! SQLSTATE: P0001"),
+            message
+                .contains("[USER_RAISED_EXCEPTION] 'false' is not true! SQLSTATE: P0001"),
             "unexpected error message: {message}"
         );
     }
@@ -416,7 +416,8 @@ mod tests {
             1,
         ));
         assert!(
-            message.contains("[USER_RAISED_EXCEPTION] 'NULL' is not true! SQLSTATE: P0001"),
+            message
+                .contains("[USER_RAISED_EXCEPTION] 'NULL' is not true! SQLSTATE: P0001"),
             "unexpected error message: {message}"
         );
     }
@@ -433,7 +434,8 @@ mod tests {
             1,
         ));
         assert!(
-            message.contains("[USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001"),
+            message
+                .contains("[USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001"),
             "unexpected error message: {message}"
         );
     }
@@ -483,7 +485,10 @@ mod tests {
             ColumnarValue::Array(array) => {
                 assert_eq!(array.len(), 2);
                 assert_eq!(array.data_type(), &DataType::Null);
-                assert!(array.is_null(0) && array.is_null(1));
+                // `NullArray` carries no validity bitmap (`nulls()` is `None`),
+                // so `is_null` reports false even though every value is
+                // logically null; check the logical nulls instead.
+                assert_eq!(array.logical_null_count(), 2);
             }
             other => panic!("expected an array, got {other:?}"),
         }
@@ -495,7 +500,8 @@ mod tests {
         let cond = Arc::new(BooleanArray::from(vec![Some(true), None])) as ArrayRef;
         let message = error_message(invoke(vec![ColumnarValue::Array(cond)], 2));
         assert!(
-            message.contains("[USER_RAISED_EXCEPTION] 'NULL' is not true! SQLSTATE: P0001"),
+            message
+                .contains("[USER_RAISED_EXCEPTION] 'NULL' is not true! SQLSTATE: P0001"),
             "unexpected error message: {message}"
         );
     }

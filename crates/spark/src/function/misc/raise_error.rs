@@ -212,7 +212,8 @@ mod tests {
             1,
         ));
         assert!(
-            message.contains("[USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001"),
+            message
+                .contains("[USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001"),
             "unexpected error message: {message}"
         );
     }
@@ -232,9 +233,10 @@ mod tests {
     #[test]
     fn test_empty_input_is_ok() -> Result<()> {
         let result = invoke(
-            vec![ColumnarValue::Array(Arc::new(StringArray::from(
-                Vec::<Option<&str>>::new(),
-            )))],
+            vec![ColumnarValue::Array(Arc::new(StringArray::from(Vec::<
+                Option<&str>,
+            >::new(
+            ))))],
             0,
         )?;
         match result {
@@ -253,7 +255,7 @@ mod tests {
             vec![ColumnarValue::Array(Arc::new(StringArray::from(vec![
                 Some("too big: 8"),
                 Some("too big: 9"),
-            ))))],
+            ])))],
             2,
         ));
         assert!(
@@ -268,7 +270,7 @@ mod tests {
             vec![ColumnarValue::Array(Arc::new(StringArray::from(vec![
                 None,
                 Some("too big: 9"),
-            ))))],
+            ])))],
             2,
         ));
         assert!(
@@ -280,9 +282,9 @@ mod tests {
     #[test]
     fn test_empty_string_message() {
         let message = error_message(invoke(
-            vec![ColumnarValue::Scalar(ScalarValue::Utf8(Some(
-                String::new(),
-            )))],
+            vec![ColumnarValue::Scalar(ScalarValue::Utf8(
+                Some(String::new()),
+            ))],
             1,
         ));
         assert!(

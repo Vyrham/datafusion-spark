@@ -24,13 +24,11 @@ pub mod expr_fn {
         "Returns NULL when expr is true and raises an error otherwise, including when expr is NULL.",
         expr message
     ));
-
     export_functions!((
         equal_null,
         "Returns true if arg1 equals arg2, or if both are NULL; false otherwise",
         arg1 arg2
     ));
-
     export_functions!((
         raise_error,
         "Raises a runtime error with expr as the message.",
